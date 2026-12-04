@@ -1,0 +1,212 @@
+<div align="center">
+
+# Antigravity Wallpaper
+
+**专为 Windows 版 Antigravity 打造的零入侵动态壁纸、Wallpaper Engine 场景壁纸与全天候切换、浅色磨砂玻璃主题及可选 DIY 并行开机动画伴侣。**
+
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows)](#环境要求)
+[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022.0-339933?style=flat-square&logo=node.js)](#环境要求)
+[![WE Scene](https://img.shields.io/badge/Wallpaper%20Engine-视频%20%7C%20网页%20%7C%20场景全支持-8B5CF6?style=flat-square)](#-核心差异化亮点突破支持-wallpaper-engine-场景壁纸与全天候切换)
+[![Dependencies](https://img.shields.io/badge/Dependencies-零外部依赖-6366F1?style=flat-square)](#核心特点)
+[![License](https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square)](LICENSE)
+
+[English](README.md) | **简体中文**
+
+</div>
+
+---
+
+## 核心特点
+
+`antigravity-wallpaper` 可以为 **Antigravity** 带来流畅的动态视频/网页壁纸、实时可调的浅色磨砂玻璃界面、Steam **Wallpaper Engine** 创意工坊联动，以及可选的自定义冷启动并行开机动画——**全程不修改 `app.asar`，不改动 Antigravity 本体任何文件**。
+
+- **零入侵、随时可还原**：通过仅监听本机的 Chrome DevTools Protocol (CDP) 热注入界面样式与悬浮控制台；Antigravity 版本升级不会炸环境，运行一条还原脚本即可完全恢复原版快捷方式。
+- **零外部 npm 依赖**：完全基于 Node.js 22+ 原生能力（内置 `WebSocket`、`http`、`crypto`）与 Windows PowerShell/WPF，下载即用，无需 `npm install`。
+- **自动守护退出**：内置进程看门狗，关闭 `Antigravity.exe` 后本地服务会自动干净退出，不留后台残留进程。
+
+> **效果展示区**：后续你可以将满意的实拍截图或动图放入 `docs/assets/`（例如磨砂主界面、右下角壁纸面板、场景壁纸分时段切换或 DIY 开机动画），并在此处展示。
+
+---
+
+## 🌟 核心差异化亮点：突破支持 Wallpaper Engine 场景壁纸与全天候切换
+
+市面上绝大多数 IDE / 应用背景美化工具只支持静态图片或普通 `.mp4` 视频，**完全无法使用 Wallpaper Engine 的「场景（Scene / `.pkg`）」壁纸**——而创意工坊里最精致的二次元动态立绘、2.5D 视差和氛围风景，绝大多数恰恰都是场景类型。
+
+**`antigravity-wallpaper` 专门打通了完整的场景壁纸自动化管线：**
+
+| 特色能力 | 实际体验与技术细节 |
+| :--- | :--- |
+| **一键场景转无缝循环 MP4** | 启动独立场景预览窗（**绝不改动你的桌面壁纸**），智能等待大体积场景材质加载去黑屏，通过 GPU `ddagrab`（自动回退 `gdigrab`）抓帧并用 FFmpeg `xfade` 做首尾渐变衔接，生成肉眼几乎察觉不到接缝的循环视频。 |
+| **自动继承配置 + 纯净无字去 HUD** | 自动读取你在 Wallpaper Engine 里保存过的自定义偏好、关闭入场提示弹窗；勾选「纯净无字」即可自动隐藏 **时钟 / 日期 / FPS / 音频条 / 水印**，只留下最干净的画面。 |
+| **原生 `.pkg` 多时段无损直出（约 3 秒）** | 遇到内置多时段视频的昼夜场景时，直接解析 `scene.pkg` **无损直出原版 60fps 清晨 / 白天 / 黄昏 / 夜晚视频包**，全程甚至无需弹出录制窗口。 |
+| **全天候随时间自动切换** | 入库后的多时段壁纸会根据系统当前时间自动在 **清晨 / 白天 / 黄昏 / 夜晚** 之间切换，同时在面板顶部提供一键切换栏（`自动 / 清晨 / 白天 / 黄昏 / 夜晚`），随时手动定格喜欢的氛围。 |
+
+> 想启用场景壁纸一键转换？一行命令安装 FFmpeg 即可：
+> ```powershell
+> winget install Gyan.FFmpeg
+> ```
+> *（或者直接把绿色版 `ffmpeg.exe` 与 `ffprobe.exe` 放入项目下的 `tools/` 文件夹即可自动识别。）*
+
+---
+
+## 主要功能
+
+| 模块 | 功能亮点 |
+| :--- | :--- |
+| **浅色磨砂视觉面板** | 右下角可自由拖拽的悬浮按钮，点击呼出毛玻璃控制面板，实时调节 **遮罩透明度**、**侧边栏透明度**、**输入框透明度**、**内容区透明度**、**背景模糊度**、**亮度** 与 **饱和度**。 |
+| **本地自定义壁纸** | 支持 `.mp4`、`.webm`、`.mov`、`.m4v`、`.gif`、`.png`、`.jpg`、`.jpeg`、`.webp`，拖入 `custom-wallpapers/` 即可通过 HTTP Range 流式无缝循环播放。 |
+| **Wallpaper Engine 联动** | 通过 Windows 注册表与 `libraryfolders.vdf` **自动探测任意盘符**的 Steam 库，一键扫描本地创意工坊中的 **视频 / 网页 / 场景** 壁纸，并内置 18+/NSFW 自动过滤开关。 |
+| **场景壁纸录制与分时段切换** | 支持将 Wallpaper Engine 的交互式 **场景（Scene）壁纸** 一键转为无缝循环 `.mp4`（自动去 HUD、FFmpeg 无缝衔接）；支持含昼夜/时段属性的场景自动提取 **清晨 / 白天 / 黄昏 / 夜晚** 多时段素材并随真实时间自动切换。 |
+| **可选 DIY 并行开机动画** | **默认关闭**，不打扰日常启动。可在面板「开机动画」页随时开启，自由放入自己制作的 `.mp4 / .wmv / .mov` 视频（不放视频则展示内置极简浅色星芒动画），在 Antigravity 冷启动加载期间并行播放，支持多屏与 Per-Monitor DPI v2 窗口 1:1 对齐。 |
+
+---
+
+## 工作原理
+
+```mermaid
+flowchart LR
+    Shortcut["桌面 / 开始菜单快捷方式"] --> VBS["launch.vbs（无黑框启动包装）"]
+    VBS --> Launch["launch.ps1"]
+    Launch -->|"冷启动且已开启开机动画"| Splash["splash.ps1（可选 WPF 开屏）"]
+    Launch -->|"仅本机 CDP :9222"| AGY["Antigravity.exe"]
+    Launch -->|"拉起本地服务"| Server["server.mjs（127.0.0.1:17823）"]
+    Server <-->|"CDP 热注入 + 每次启动随机 Token"| AGY
+    Server -->|"白名单媒体流式服务"| Media["custom-wallpapers / Steam 创意工坊"]
+    Server -.->|"按需触发场景录制"| Rec["record-scene.ps1（WE + FFmpeg）"]
+```
+
+---
+
+## 环境要求
+
+- **操作系统**：Windows 10 / Windows 11（x64）
+- **运行环境**：[Node.js](https://nodejs.org/) **22.0+**（使用内置原生 `WebSocket`）
+- **宿主软件**：已安装本地版 Antigravity（自动探测 `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe` 等标准路径）
+- **可选依赖**：
+  - Steam **Wallpaper Engine**（仅在使用创意工坊壁纸时需要）
+  - **FFmpeg**（以及 **Python 3**，用于解析 `.pkg` 多时段素材）——仅在需要将「场景壁纸」录制转为 `.mp4` 时需要
+
+---
+
+## 保姆级上手教程
+
+### 第 1 步：确认已安装 Node.js 22+
+打开 PowerShell 或命令提示符，输入：
+```powershell
+node -v
+```
+只要显示 `v22.x.x` 或更高版本即可（如果没有，前往 [nodejs.org](https://nodejs.org/) 下载安装最新 LTS 版本）。
+
+### 第 2 步：下载项目
+```powershell
+git clone https://github.com/memory-echo/antigravity-wallpaper.git
+cd antigravity-wallpaper
+```
+*(不熟悉 Git 也可以在仓库页面右上角点击 `Code` → `Download ZIP` 解压到任意英文路径文件夹。)*
+
+### 第 3 步：零命令行双击上手（懒人直达！）
+- **只想先尝鲜体验**：直接双击 **`launch.vbs`**。
+  - 如果你当时正开着原版 Antigravity，启动器会自动弹出极简提示卡片，点一下 **「一键重启并启用壁纸」** 即可自动衔接，不用手动关软件！
+  - 打开后点击右下角的 **悬浮壁纸按钮**，即可挑壁纸、实时拖动滑块调校毛玻璃透明度与模糊度。
+- **一键绑定桌面图标（强烈推荐）**：直接双击 **`install-shortcut.vbs`**！
+  - 会弹出引导卡片，任选 **「创建独立快捷方式（推荐）」**（生成桌面 `Antigravity (Wallpaper)` 图标，Antigravity 官方更新永远不会覆盖它）或 **「替换原桌面快捷方式」**（自动备份原图标到 `backup/`），绑完点一下即可立即启动。
+
+*(习惯命令行的同学也可以运行 `powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1`，支持 `-IncludeStartMenu` 与 `-ShortcutPath` 参数。)*
+
+### 第 4 步：（可选）解锁 Wallpaper Engine 场景壁纸一键转换
+如果你安装了 Steam **Wallpaper Engine**，只需一行命令安装 FFmpeg 即可解锁场景壁纸转换：
+```powershell
+winget install Gyan.FFmpeg
+```
+*(也可以直接把绿色版 `ffmpeg.exe` 与 `ffprobe.exe` 放进项目里的 `tools/` 文件夹。)* 装好后，打开面板 → **「场景」** 标签页 → 点击喜欢的场景卡片 → 点 **「开始录制并应用」** 或 **「生成全天候壁纸」** 即可自动入库！
+
+### 一键还原与卸载
+
+直接双击 **`restore-shortcut.vbs`**（或在命令行运行 `powershell -ExecutionPolicy Bypass -File .\restore-shortcut.ps1`）即可一键恢复原始快捷方式。随后删除 `antigravity-wallpaper` 文件夹即可彻底卸载，Antigravity 本体从未被修改。
+
+---
+
+## ⚠️ 使用前注意事项（防踩坑必看）
+
+1. **开着原版 Antigravity 也能一键衔接**：如果双击 `launch.vbs` 时你正开着未挂调试端口的原版 Antigravity，启动器会自动识别并弹出友好卡片，点一下 **「一键重启并启用壁纸」** 即可自动切换，再也不用纳闷按钮为什么没出来。
+2. **关于场景壁纸录制时的预览窗（请完全放心，不是异常弹窗）**：
+   - **无需提前手动开 Steam 或 Wallpaper Engine**：脚本会自动检测，如果 WE 未运行会自动帮你拉起到系统托盘（录完保留在托盘，方便后续使用）。
+   - 如果该场景是内置多时段视频的 `.pkg` 壁纸，会走**约 3 秒纯后台无损直出通道，全程不弹任何窗口**。
+   - 如果是实时 3D/特效渲染场景，点击录制后会**短暂弹出一个独立预览窗录制约 12～20 秒**（**绝不改动你的桌面壁纸**）。录制这十几秒期间请暂勿用其他窗口遮挡预览窗；抓帧一结束预览窗会**立刻自动关闭**，后续 MP4 无缝合成全程在后台静默完成。
+3. **Antigravity 官方点「重启以应用更新」后壁纸暂时没出现**：这是正常现象——官方更新器自动重开的是不带 `--remote-debugging-port=9222` 的裸程序。只需关闭一次，再从你的壁纸快捷方式点开即可立刻恢复（使用上方 **方式 B** 独立快捷方式可彻底防止更新器重置图标）。
+4. **DIY 开机动画默认关闭**：新用户开箱即用零启动弹窗打扰；有兴趣时在面板「开机动画」页自行开启即可。开启后，首次正常打开 Antigravity 会自动记录你的真实窗口位置，下次冷启动即可在单屏或多屏下精准对齐。
+5. **自定义路径与端口**：如果你的 `Antigravity.exe` 或 Steam 创意工坊装在非常规位置，或本机 `9222` / `17823` 端口被其他工具占用，只需修改本机生成的 `config.json`（字段说明见 [`config.example.json`](config.example.json)）。
+
+---
+
+## 进阶使用说明
+
+### 添加本地自定义壁纸
+打开右下角壁纸面板 → 切换到 **「自定义」** → 点击 **「打开文件夹」**（即 `custom-wallpapers/`）→ 拖入喜欢的视频、GIF 或图片 → 点击 **「刷新」** 即可选用。
+
+### DIY 并行开机动画（可选玩法）
+1. 打开壁纸面板 → 切换到 **「开机动画」** 标签页。
+2. 打开 **「启动时并行播放开机动画」** 开关（开源版本默认关闭，按需开启）。
+3. 点击 **「打开开机动画文件夹」**（即 `splash/`），放入你自己的 `.mp4`、`.wmv` 或 `.mov` 视频（推荐 16:9 横屏、3～5 秒）。
+   - 如果文件夹为空，启用后会展示内置的极简浅色星芒动画。
+   - 可点击 **「立即预览」** 随时看效果；开机播放期间点击鼠标或按 `Esc` / `Space` 可立即跳过。
+   - 首次正常启动 Antigravity 后会自动记录你的真实窗口位置（`physicalBounds`），下次冷启动即可在单屏或多屏环境下精准贴合对齐。
+
+### 配置文件（`config.json`）
+首次调整设置时会自动生成本机 `config.json`（不纳入 Git 版本控制）。所有配置项可参考 [`config.example.json`](config.example.json)，支持以下高级自定义项：
+- `antigravityExe`：自定义 `Antigravity.exe` 路径（留空则自动探测）
+- `workshopDir`：自定义 Steam 创意工坊 `431960` 目录路径（留空则自动跨盘符探测）
+- `cdpPort` / `serverPort`：若本地 `9222` 或 `17823` 端口冲突，可自行修改
+
+---
+
+## 安全与隐私说明
+
+- **仅限本机回环**：本地服务（`127.0.0.1:17823`）与 Antigravity 的 CDP 端口（`--remote-debugging-address=127.0.0.1`）均严格绑定 `127.0.0.1`，绝不暴露到局域网或公网。
+- **每次启动随机 Token 防跨站**：`server.mjs` 每次启动都会生成 48 位随机 `X-Agy-Token`，仅通过本机 CDP 注入给 Antigravity 页面持有；所有修改配置、打开目录、启动/取消录制、预览开屏的 `POST` 接口均强制校验该 Token，未授权跨站请求一律返回 `401`。
+- **白名单媒体读取**：所有文件接口仅放行已扫描注册的壁纸 ID，并配合 `isInsideDir()` 严格防范目录穿越。
+- **零遥测**：100% 本地运行，不上传任何用户数据。
+
+---
+
+## 项目结构
+
+```text
+antigravity-wallpaper/
+├── launch.vbs               # 双击直接启动（无黑框）
+├── install-shortcut.vbs     # 双击图形化一键绑定快捷方式（零命令行）
+├── restore-shortcut.vbs     # 双击图形化一键还原快捷方式
+├── launch.ps1               # 主启动器：环境/进程智能检测、按需拉起开屏、本地服务与 Antigravity
+├── ui-dialog.ps1            # 极简纯白 WPF 弹窗组件
+├── server.mjs               # 本地 HTTP 媒体/控制服务 + CDP 热注入器 + 退出看门狗
+├── client-inject.js         # Shadow DOM 悬浮壁纸面板 + 浅色磨砂主题引擎
+├── splash.ps1               # 可选 WPF 并行开机动画（Per-Monitor DPI v2 + 多屏对齐）
+├── record-scene.ps1         # 可选 Wallpaper Engine 场景壁纸转无缝 MP4 / 多时段录制脚本
+├── apply-shortcut.ps1       # 自动备份原快捷方式并绑定启动器（支持 GUI / CLI）
+├── restore-shortcut.ps1     # 一键还原原始快捷方式（支持 GUI / CLI）
+├── config.example.json      # 脱敏默认配置模板
+├── custom-wallpapers/       # 本地自定义壁纸目录（媒体文件已 gitignore）
+├── splash/                  # DIY 开机动画目录（视频文件已 gitignore）
+└── backup/                  # 快捷方式自动备份目录（已 gitignore）
+```
+
+---
+
+## 常见问题（FAQ）
+
+### 为什么点完 Antigravity 右上角「重启以应用更新」后，壁纸暂时没了？
+并不是插件坏了或配置丢失。Antigravity 官方更新器完成更新后，会自动直接裸启动新版 `Antigravity.exe`，**不会带上 `--remote-debugging-port=9222` 参数，也不会拉起 `server.mjs`**。只需关闭一次 Antigravity，再从你的壁纸快捷方式重新打开，壁纸与全部参数就会立刻恢复。
+
+> **小技巧**：如果官方更新顺带把桌面默认的 `Antigravity.lnk` 重置回了原版指向，只需再运行一次 `apply-shortcut.ps1`；或者直接创建一个独立名字的快捷方式，官方更新器永远不会覆盖它：
+> ```powershell
+> powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1 -ShortcutPath "$env:USERPROFILE\Desktop\Antigravity (Wallpaper).lnk"
+> ```
+
+### 必须安装 Wallpaper Engine 或 FFmpeg 才能用吗？
+不需要，这两者都是**可选项**。即使没有安装它们，你依然可以直接把本地视频、GIF 或图片放进 `custom-wallpapers/` 使用，并享受全部浅色磨砂调节与可选 DIY 开机动画功能。
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。

@@ -1,0 +1,36 @@
+{
+  "name": "antigravity-wallpaper",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Non-invasive dynamic wallpaper, frosted-glass theme, and optional DIY parallel splash companion for Antigravity (Windows).",
+  "author": "memory-echo",
+  "license": "MIT",
+  "os": [
+    "win32"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "check": "node --check server.mjs && node --check client-inject.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/memory-echo/antigravity-wallpaper.git"
+  },
+  "homepage": "https://github.com/memory-echo/antigravity-wallpaper#readme",
+  "bugs": {
+    "url": "https://github.com/memory-echo/antigravity-wallpaper/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "wallpaper",
+    "wallpaper-engine",
+    "frosted-glass",
+    "splash-screen",
+    "windows",
+    "cdp",
+    "theme"
+  ]
+}

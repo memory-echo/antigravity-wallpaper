@@ -1,0 +1,210 @@
+<div align="center">
+
+# Antigravity Wallpaper
+
+**Non-invasive dynamic wallpaper, Wallpaper Engine Scene & Time-of-Day converter, light frosted-glass UI, and optional DIY parallel splash companion for Antigravity (Windows).**
+
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows)](#requirements)
+[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022.0-339933?style=flat-square&logo=node.js)](#requirements)
+[![WE Scene](https://img.shields.io/badge/Wallpaper%20Engine-Video%20%7C%20Web%20%7C%20Scene-8B5CF6?style=flat-square)](#-highlight-full-wallpaper-engine-scene--time-of-day-support)
+[![Dependencies](https://img.shields.io/badge/Dependencies-Zero-6366F1?style=flat-square)](#why-this-project)
+[![License](https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square)](LICENSE)
+
+**English** | [简体中文](README_CN.md)
+
+</div>
+
+---
+
+## Why This Project?
+
+`antigravity-wallpaper` brings animated wallpapers, translucent frosted-glass panels, Steam **Wallpaper Engine** library integration, and an optional DIY startup splash screen to **Antigravity** — **without ever modifying `app.asar` or touching Antigravity's installation files**.
+
+- **Zero host modification**: Injects styles & floating controls cleanly at runtime via localhost-only Chrome DevTools Protocol (CDP). Antigravity updates will never break your install, and you can restore the original shortcut in one click.
+- **Zero external npm dependencies**: Built purely on native Node.js 22+ APIs (built-in `WebSocket`, `http`, `crypto`) and Windows PowerShell/WPF. Clone and run — no `npm install` needed.
+- **Auto-exit watchdog**: The local helper daemon automatically shuts down cleanly once `Antigravity.exe` exits, leaving zero background residue.
+
+> **Preview Showcase**: Add your favorite screenshots or GIFs under `docs/assets/` (e.g. frosted-glass workspace, floating wallpaper picker, or Scene time-of-day switching) and embed them here!
+
+---
+
+## 🌟 Highlight: Full Wallpaper Engine Scene & Time-of-Day Support
+
+Most IDE/app wallpaper tools only support static images or plain `.mp4` videos and **cannot use Wallpaper Engine `Scene` (`.pkg`) wallpapers** — which make up the vast majority of animated anime, 2.5D parallax, and scenic masterpieces on Steam Workshop.
+
+**`antigravity-wallpaper` breaks through that limitation with a dedicated Scene pipeline:**
+
+| Capability | How It Works |
+| :--- | :--- |
+| **One-Click Scene → Seamless Loop MP4** | Launches an isolated Wallpaper Engine preview window **without touching your desktop wallpaper**, waits automatically for heavy shaders to finish loading, captures via GPU `ddagrab` (with `gdigrab` fallback), and crossfades head-to-tail with FFmpeg `xfade` for an invisible seamless loop. |
+| **Smart Property Inheritance & Clean HUD** | Automatically reads your saved Wallpaper Engine customizations, dismisses pop-up notice boxes, and optionally strips **clocks, dates, FPS counters, audio visualizers, and watermarks** — leaving clean artwork behind your workspace. |
+| **Fast-Track Lossless `.pkg` Extraction (~3s)** | For video-backed multi-time-slot Scene wallpapers, directly parses `scene.pkg` and extracts the original 60fps Morning / Day / Dusk / Night videos losslessly with **zero preview window popup**. |
+| **Real-Time Time-of-Day Auto-Switching** | Automatically switches between **Morning / Day / Dusk / Night** clips following your system clock, with an instant manual override pill bar (`Auto / Morning / Day / Dusk / Night`) right inside the floating panel. |
+
+> Need FFmpeg for Scene conversion? Install in one command:
+> ```powershell
+> winget install Gyan.FFmpeg
+> ```
+> *(Or simply drop portable `ffmpeg.exe` + `ffprobe.exe` into the `tools/` folder.)*
+
+---
+
+## Key Features
+
+| Category | Highlights |
+| :--- | :--- |
+| **Frosted-Glass Light Theme** | Floating draggable trigger button + live sliders for **Veil Opacity**, **Sidebar Opacity**, **Input Opacity**, **Content Opacity**, **Backdrop Blur**, **Brightness**, and **Saturation**. |
+| **Local Custom Wallpapers** | Drop `.mp4`, `.webm`, `.mov`, `.m4v`, `.gif`, `.png`, `.jpg`, `.jpeg`, `.webp` directly into `custom-wallpapers/` and apply immediately with HTTP Range streaming. |
+| **Wallpaper Engine Integration** | Auto-detects Steam libraries across **any drive** (`HKCU\Software\Valve\Steam` + `libraryfolders.vdf`), listing local **Video**, **Web**, and **Scene** Workshop items with built-in NSFW/18+ filtering. |
+| **Scene Wallpaper Conversion & Time-of-Day** | One-click conversion of Wallpaper Engine **Scene** wallpapers into seamless looping `.mp4` (using `wallpaper64.exe` + FFmpeg), including automatic multi-slot **Morning / Day / Dusk / Night** extraction & real-time time-of-day switching. |
+| **Optional DIY Parallel Splash Screen** | Disabled by default so new users get zero surprise popups. Turn it on anytime in the **Splash** tab to play your own `.mp4 / .wmv / .mov` video (or the built-in minimalist sparkle animation) in parallel while Antigravity cold-starts, with multi-monitor DWM 1:1 window tracking. |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Shortcut["Desktop / Start Menu Shortcut"] --> VBS["launch.vbs (Silent Wrapper)"]
+    VBS --> Launch["launch.ps1"]
+    Launch -->|"Cold start & splashEnabled=true"| Splash["splash.ps1 (Optional WPF Splash)"]
+    Launch -->|"Localhost CDP :9222"| AGY["Antigravity.exe"]
+    Launch -->|"Ensure daemon"| Server["server.mjs (127.0.0.1:17823)"]
+    Server <-->|"CDP Hot Injection + Random API Token"| AGY
+    Server -->|"Whitelist Media & Range Stream"| Media["custom-wallpapers / Steam Workshop"]
+    Server -.->|"Optional Scene Recording"| Rec["record-scene.ps1 (WE + FFmpeg)"]
+```
+
+---
+
+## Requirements
+
+- **OS**: Windows 10 / Windows 11 (x64)
+- **Runtime**: [Node.js](https://nodejs.org/) **22.0+** (required for built-in global `WebSocket`)
+- **Host App**: Antigravity installed locally (auto-detected from `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe` and standard paths)
+- **Optional**:
+  - Steam **Wallpaper Engine** (only needed if you want to browse your Workshop wallpapers)
+  - **FFmpeg** (and **Python 3** for native `.pkg` multi-time-slot extraction) — only needed if you want to convert interactive **Scene** wallpapers into looping `.mp4`
+
+---
+
+## Quick Start (Step-by-Step)
+
+### 1. Check Node.js 22+
+Open PowerShell and run:
+```powershell
+node -v
+```
+Make sure it outputs `v22.x.x` or higher (if not, install the latest LTS from [nodejs.org](https://nodejs.org/)).
+
+### 2. Clone (or download ZIP)
+```powershell
+git clone https://github.com/memory-echo/antigravity-wallpaper.git
+cd antigravity-wallpaper
+```
+
+### 3. Try or install with zero terminal commands (double-click!)
+- **Just want to try it first?** Double-click **`launch.vbs`**.
+  - If Antigravity is already open in vanilla mode, a clean light-themed card will automatically offer a **one-click "Restart & Enable Wallpaper"** button — no manual hunting or guesswork!
+- **Bind a daily shortcut (recommended for lazy setup):** Double-click **`install-shortcut.vbs`**!
+  - A sleek guided card lets you pick **Create Dedicated Shortcut (Recommended)** (`Antigravity (Wallpaper).lnk`, never overwritten by official updates) or **Replace Original Desktop Shortcut** (auto-backed up to `backup/`), then launches Antigravity immediately.
+
+*(Prefer CLI? You can also run `powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1` with optional `-IncludeStartMenu` or `-ShortcutPath` flags.)*
+
+### 4. (Optional) Enable Scene Wallpaper Conversion
+If you own Steam **Wallpaper Engine** and want one-click **Scene** conversion, install FFmpeg once:
+```powershell
+winget install Gyan.FFmpeg
+```
+*(Or drop portable `ffmpeg.exe` + `ffprobe.exe` into `tools/`.)* Then open the floating panel → **Scene** tab → click any Scene card → click **Start Recording & Apply**!
+
+### One-Click Restore / Uninstall
+
+Simply double-click **`restore-shortcut.vbs`** (or run `powershell -ExecutionPolicy Bypass -File .\restore-shortcut.ps1`) to revert your shortcuts to their exact original state. Then delete the `antigravity-wallpaper` folder — nothing inside Antigravity itself was ever altered.
+
+---
+
+## ⚠️ Important Notes (Good to Know Before Using)
+
+1. **Already running vanilla Antigravity? One-click handled**: If you launch `launch.vbs` while a plain Antigravity window is already open, the launcher automatically detects it and offers a **one-click Restart & Enable Wallpaper** prompt so you never have to wonder why the button didn't show up.
+2. **About the Scene recording preview window (nothing to worry about!)**:
+   - You **do not** need to open Steam or Wallpaper Engine beforehand — if Wallpaper Engine is not running, the script automatically launches `wallpaper64.exe` into your system tray (and leaves it in the tray afterward).
+   - Video-backed multi-time-slot `.pkg` scenes extract losslessly in ~3 seconds **silently in the background with zero window popup**.
+   - Real-time rendered 3D/effect scenes will **briefly pop up a standalone preview window** for ~12–20 seconds to capture frames. It **never changes your desktop wallpaper**; just avoid covering the preview window during those seconds. As soon as capture finishes, the window closes automatically and MP4 encoding finishes silently in the background.
+3. **After Antigravity updates ("Restart to apply update")**: The official updater relaunches plain `Antigravity.exe` without `--remote-debugging-port=9222`, so the wallpaper temporarily won't show on that one relaunch. Just close Antigravity once and reopen it from your wallpaper shortcut (using **Option B** dedicated shortcut above guarantees updates never reset your shortcut).
+4. **DIY Splash Screen is OFF by default**: New installs start cleanly with zero startup popups. Turn it on anytime in the **Splash** tab; after your first normal launch, your actual window bounds (`physicalBounds`) are saved automatically for accurate single- and multi-monitor alignment.
+5. **Custom paths & ports**: If `Antigravity.exe` or Steam Workshop isn't auto-detected, or ports `9222` / `17823` conflict with another app, simply edit `config.json` (see [`config.example.json`](config.example.json)).
+
+---
+
+## Usage Tips
+
+### Adding Local Wallpapers
+Open the floating panel → **Custom** tab → click **Open Folder** (or open `custom-wallpapers/`), drop any video/GIF/image inside, then click **Refresh**.
+
+### DIY Parallel Splash Screen (Optional)
+1. Open the floating panel → **Splash** tab.
+2. Toggle **Enable Parallel Splash on Startup** ON (disabled by default).
+3. Click **Open Splash Folder** (`splash/`) and drop any `.mp4`, `.wmv`, or `.mov` clip (16:9, 3–5 seconds recommended).
+   - Leave the folder empty to use the built-in minimalist light sparkle animation.
+   - Click **Preview Now** to test immediately; click anywhere or press `Esc` / `Space` during startup to skip.
+   - On the very first cold start, Antigravity records your actual window position (`physicalBounds`) automatically for pixel-accurate alignment on subsequent launches across single or multi-monitor setups.
+
+### Configuration (`config.json`)
+`config.json` is generated automatically on first save. You can reference [`config.example.json`](config.example.json) for all available fields, including advanced overrides:
+- `antigravityExe`: custom path to `Antigravity.exe` (leave empty for auto-detection)
+- `workshopDir`: custom Steam Workshop `431960` folder path (leave empty for auto-detection across all Steam libraries)
+- `cdpPort` / `serverPort`: customize local ports if `9222` or `17823` conflicts with another tool
+
+---
+
+## Security & Privacy
+
+- **Loopback-only binding**: Both the HTTP helper (`127.0.0.1:17823`) and Antigravity's CDP flag (`--remote-debugging-address=127.0.0.1`) bind strictly to localhost — never exposed to LAN or public networks.
+- **Per-launch API Token**: Every time `server.mjs` starts, it generates a random 48-char hex `X-Agy-Token` and passes it exclusively to the injected Antigravity UI via local CDP. All state-mutating `POST` endpoints reject unauthorized cross-site requests with `401 Unauthorized`.
+- **Whitelisted media serving**: File endpoints serve only registered wallpaper IDs verified with `isInsideDir()` path-traversal protection.
+- **Zero telemetry**: Everything runs 100% locally on your machine.
+
+---
+
+## Project Structure
+
+```text
+antigravity-wallpaper/
+├── launch.vbs               # Double-click launcher (no console flash)
+├── install-shortcut.vbs     # Double-click GUI shortcut installer (zero terminal)
+├── restore-shortcut.vbs     # Double-click GUI shortcut restorer
+├── launch.ps1               # Entry script: smart checks, optional splash, daemon & Antigravity
+├── ui-dialog.ps1            # Clean minimalist white WPF dialog helper
+├── server.mjs               # Local HTTP media/API server + CDP hot-injector + watchdog
+├── client-inject.js         # Shadow DOM floating control panel + frosted-glass theme engine
+├── splash.ps1               # Optional WPF parallel splash screen (Per-Monitor DPI v2)
+├── record-scene.ps1         # Optional Wallpaper Engine Scene -> seamless MP4 / time-slot recorder
+├── apply-shortcut.ps1       # Safe shortcut binder with automatic backup manifest
+├── restore-shortcut.ps1     # One-click original shortcut restorer
+├── config.example.json      # Clean configuration reference template
+├── custom-wallpapers/       # Drop local wallpapers here (media files git-ignored)
+├── splash/                  # Drop DIY splash videos here (media files git-ignored)
+└── backup/                  # Auto-created shortcut backups (git-ignored)
+```
+
+---
+
+## FAQ
+
+### Why did the wallpaper disappear after clicking "Restart to apply update" in Antigravity?
+Nothing was broken or deleted. When Antigravity's built-in updater finishes, it relaunches plain `Antigravity.exe` **without** the `--remote-debugging-port=9222` flag (and without starting `server.mjs`). Simply close Antigravity once and reopen it from your wallpaper shortcut.
+
+> **Tip**: If an Antigravity update resets your default `Antigravity.lnk` shortcut, re-run `apply-shortcut.ps1` once — or bind to a separate shortcut name that the official updater will never overwrite:
+> ```powershell
+> powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1 -ShortcutPath "$env:USERPROFILE\Desktop\Antigravity (Wallpaper).lnk"
+> ```
+
+### Do I need Wallpaper Engine or FFmpeg to use this?
+No. Both are completely optional. Without them, you can still use any local video, GIF, or image dropped into `custom-wallpapers/`, plus the frosted-glass controls and optional DIY splash screen.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

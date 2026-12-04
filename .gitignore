@@ -1,0 +1,26 @@
+# Local runtime configuration & logs
+config.json
+*.log
+*.tmp
+*.bak
+
+# Personal wallpapers, thumbnails, and recorded scene bundles
+custom-wallpapers/*
+!custom-wallpapers/放这里说明.txt
+
+# Personal shortcut backups and generated manifest
+backup/*
+!backup/README.txt
+
+# Personal DIY splash videos
+splash/*
+!splash/放开机动画说明.txt
+
+# Optional portable tools (e.g. tools/ffmpeg.exe)
+tools/
+
+# OS & Node artifacts
+node_modules/
+.DS_Store
+Thumbs.db
+desktop.ini

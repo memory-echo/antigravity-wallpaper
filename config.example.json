@@ -1,0 +1,28 @@
+{
+  "enabled": true,
+  "paused": false,
+  "hideAdult": true,
+  "selectedId": "",
+  "timeSlotOverride": "auto",
+  "veilOpacity": 0.36,
+  "sidebarOpacity": 0,
+  "inputOpacity": 0.56,
+  "contentOpacity": 0.86,
+  "blurPx": 14,
+  "brightness": 1.04,
+  "saturation": 1.05,
+  "splashEnabled": false,
+  "splashMuted": true,
+  "splashVolume": 0.6,
+  "splashFile": "",
+  "buttonPos": {
+    "right": 18,
+    "bottom": 18
+  },
+  "windowBounds": null,
+  "physicalBounds": null,
+  "cdpPort": 9222,
+  "serverPort": 17823,
+  "workshopDir": "",
+  "antigravityExe": ""
+}
