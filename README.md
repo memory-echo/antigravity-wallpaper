@@ -24,15 +24,15 @@
 
 ## Screenshots
 
-<p align="center">
-  <img src="docs/assets/hero-preview.webp" alt="Antigravity Light Frosted-Glass Workspace" width="100%"/>
-  <sub><b>Light Frosted-Glass Main Workspace</b> — Dynamic animated wallpaper with translucent sidebar and glass input bar</sub>
-</p>
+| Light Frosted-Glass Mode | Dark Obsidian-Glass Mode (`v1.1`) |
+| :---: | :---: |
+| ![Antigravity Light Frosted-Glass Workspace](docs/assets/hero-preview.webp) | ![Antigravity Dark Obsidian-Glass Workspace](docs/assets/dark-preview.webp) |
+| Soft translucent light glass with bright pastel dynamic wallpaper | Auto-adapting obsidian glass veil, dark sidebar & crisp light typography |
 
 | Floating Glass Control Panel & Sliders | Wallpaper Engine Scene & Time-of-Day Bar |
 | :---: | :---: |
 | ![Floating Glass Control Panel](docs/assets/panel-glass.webp) | ![Wallpaper Engine Scene & Time-of-Day](docs/assets/scene-timevar.webp) |
-| Live sliders for Veil, Sidebar, Input opacity & Backdrop Blur + built-in 18+ filter | Browse 100+ Workshop Scenes, one-click convert & instant **Auto / Morning / Day / Dusk / Night** switching |
+| Live sliders for Veil, Sidebar, Input, Content opacity & Blur + 18+ filter | Browse Workshop Scenes, one-click convert & instant **Auto / Morning / Day / Dusk / Night** switching |
 
 ---
 
