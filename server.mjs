@@ -29,7 +29,7 @@ if (typeof globalThis.WebSocket !== 'function') {
 }
 
 const API_TOKEN = crypto.randomBytes(24).toString('hex');
-const INJECT_VERSION = 9;
+const INJECT_VERSION = 10;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -511,9 +511,11 @@ function getWallpapersResponse() {
   let hiddenByUser = 0;
 
   const visibleItems = [];
+  const hiddenItems = [];
   for (const item of wallpaperList) {
     if (hiddenSet.has(item.id)) {
       hiddenByUser++;
+      hiddenItems.push(toPublicItem(item));
       continue;
     }
     if (hideAdult && item.isAdult) {
@@ -530,6 +532,7 @@ function getWallpapersResponse() {
 
   return {
     items: visibleItems,
+    hiddenItems,
     counts: {
       total: customCount + videoCount + webCount,
       video: videoCount,

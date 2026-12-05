@@ -2,7 +2,7 @@
   const boot = window.__AGY_WP_BOOTSTRAP__ || {};
   const SERVER_URL = boot.serverUrl || 'http://127.0.0.1:17823';
   const API_TOKEN = boot.apiToken || '';
-  const INJECT_VERSION = 9;
+  const INJECT_VERSION = 10;
 
   function apiHeaders(extra = {}) {
     return API_TOKEN ? { 'X-Agy-Token': API_TOKEN, ...extra } : { ...extra };
@@ -55,11 +55,12 @@
   let state = {
     config: { ...DEFAULT_UI, ...(boot.config || {}) },
     wallpapers: [],
+    hiddenWallpapers: [],
     counts: { total: 0, video: 0, web: 0, custom: 0, scene: 0, hiddenAdult: 0, hiddenByUser: 0, hideAdult: true },
     scanInfo: null,
     splash: { enabled: false, muted: true, activeFile: '', files: [] },
     panelOpen: false,
-    activeTab: 'all', // 'all' | 'video' | 'scene' | 'custom' | 'splash'
+    activeTab: 'all', // 'all' | 'video' | 'scene' | 'custom' | 'hidden' | 'splash'
     search: '',
     advancedSlidersOpen: false,
     pendingSceneId: '',
@@ -988,6 +989,7 @@
       if (!res.ok) return;
       const data = await res.json();
       state.wallpapers = Array.isArray(data.items) ? data.items : [];
+      state.hiddenWallpapers = Array.isArray(data.hiddenItems) ? data.hiddenItems : [];
       state.counts = data.counts || state.counts;
       state.scanInfo = data.scanInfo || null;
       if (state.config.selectedId && state.wallpapers.some((w) => w.id === state.config.selectedId)) {
@@ -1983,6 +1985,19 @@
         .danger-btn:hover { background: #b91c1c; }
         .tv-opt-label { color: #3730a3; }
         .panel.dark .tv-opt-label { color: #a5b4fc; }
+        .hidden-bar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+        }
+        .card-badge.restore {
+          background: rgba(37, 99, 235, 0.88);
+          color: #ffffff;
+        }
+        .card.hidden-card:hover .card-badge.restore {
+          background: rgba(22, 163, 74, 0.94);
+        }
         .panel.dark .rec-confirm {
           background: rgba(69, 10, 10, 0.65);
           border-color: rgba(248, 113, 113, 0.35);
@@ -2017,6 +2032,7 @@
             <button class="tab" data-tab="video">视频</button>
             <button class="tab" data-tab="scene">场景</button>
             <button class="tab" data-tab="custom">自定义</button>
+            <button class="tab" data-tab="hidden" id="hiddenTabBtn">已隐藏</button>
             <button class="tab" data-tab="splash">开机</button>
           </div>
           <div class="search-row" id="searchRow">
@@ -2035,7 +2051,7 @@
             </div>
             <div class="scope-meta" id="scopeMeta">
               <span class="scope-meta-text" id="scopeMetaText">正在读取壁纸库...</span>
-              <button class="link-btn" id="restoreHiddenBtn" type="button" style="display:none;">恢复隐藏</button>
+              <button class="link-btn" id="restoreHiddenBtn" type="button" style="display:none;">管理已隐藏</button>
             </div>
           </div>
           <div class="filter-row" id="filterRow">
@@ -2110,6 +2126,7 @@
       enableSwitch: shadow.getElementById('enableSwitch'),
       closeBtn: shadow.getElementById('closeBtn'),
       tabs: shadow.getElementById('tabs'),
+      hiddenTabBtn: shadow.getElementById('hiddenTabBtn'),
       searchRow: shadow.getElementById('searchRow'),
       scopeRow: shadow.getElementById('scopeRow'),
       scopePills: shadow.getElementById('scopePills'),
@@ -2237,24 +2254,30 @@
       savePatch({ paused: !state.config.paused }, true);
     });
 
-    refs.tabs.addEventListener('click', (e) => {
-      const btn = e.target.closest('.tab');
-      if (!btn) return;
-      state.activeTab = btn.dataset.tab;
+    const switchTab = (nextTab) => {
+      if (!nextTab) return;
+      state.activeTab = nextTab;
       for (const t of refs.tabs.querySelectorAll('.tab')) {
-        t.classList.toggle('active', t === btn);
+        t.classList.toggle('active', t.dataset.tab === nextTab);
       }
       const isSplash = state.activeTab === 'splash';
       const isCustom = state.activeTab === 'custom';
+      const isHidden = state.activeTab === 'hidden';
       refs.searchRow.style.display = isSplash ? 'none' : 'flex';
-      if (refs.scopeRow) refs.scopeRow.style.display = (isSplash || isCustom) ? 'none' : 'flex';
-      refs.filterRow.style.display = (isSplash || isCustom) ? 'none' : 'flex';
+      if (refs.scopeRow) refs.scopeRow.style.display = (isSplash || isCustom || isHidden) ? 'none' : 'flex';
+      refs.filterRow.style.display = (isSplash || isCustom || isHidden) ? 'none' : 'flex';
       refs.footerArea.style.display = isSplash ? 'none' : 'flex';
       if (isSplash) {
         loadSplash();
       } else {
         renderGrid();
       }
+    };
+
+    refs.tabs.addEventListener('click', (e) => {
+      const btn = e.target.closest('.tab');
+      if (!btn) return;
+      switchTab(btn.dataset.tab);
     });
 
     if (refs.scopePills) {
@@ -2269,9 +2292,8 @@
     }
 
     if (refs.restoreHiddenBtn) {
-      refs.restoreHiddenBtn.addEventListener('click', async () => {
-        await savePatch({ hiddenIds: [] }, true);
-        await loadWallpapers(false);
+      refs.restoreHiddenBtn.addEventListener('click', () => {
+        switchTab('hidden');
       });
     }
 
@@ -2422,10 +2444,14 @@
     const scope = state.config.workshopScope || 'current-account';
     const hiddenByUser = Number(state.counts.hiddenByUser) || 0;
 
+    if (refs.hiddenTabBtn) {
+      refs.hiddenTabBtn.textContent = hiddenByUser > 0 ? `已隐藏 ${hiddenByUser}` : '已隐藏';
+    }
+
     if (refs.restoreHiddenBtn) {
       if (hiddenByUser > 0) {
         refs.restoreHiddenBtn.style.display = 'inline';
-        refs.restoreHiddenBtn.textContent = `恢复隐藏(${hiddenByUser})`;
+        refs.restoreHiddenBtn.textContent = `查看已隐藏(${hiddenByUser})`;
       } else {
         refs.restoreHiddenBtn.style.display = 'none';
       }
@@ -2597,7 +2623,8 @@
   function renderGrid() {
     if (!refs.bodyArea || state.activeTab === 'splash') return;
     const isSceneTab = state.activeTab === 'scene';
-    let items = state.wallpapers;
+    const isHiddenTab = state.activeTab === 'hidden';
+    let items = isHiddenTab ? state.hiddenWallpapers : state.wallpapers;
     if (state.activeTab === 'all') {
       items = items.filter((w) => w.kind !== 'scene');
     } else if (state.activeTab === 'video') {
@@ -2612,6 +2639,21 @@
     }
 
     const frag = document.createDocumentFragment();
+
+    // Hidden tab header: per-item restore guidance + optional restore-all button
+    if (isHiddenTab && state.hiddenWallpapers.length > 0) {
+      const hBar = document.createElement('div');
+      hBar.className = 'scene-guide hidden-bar';
+      hBar.innerHTML = `
+        <span>共 ${state.hiddenWallpapers.length} 项已隐藏 · 点击任意卡片即可单独恢复</span>
+        <button class="icon-btn" id="restoreAllHiddenBtn" type="button">全部恢复</button>
+      `;
+      frag.appendChild(hBar);
+      hBar.querySelector('#restoreAllHiddenBtn').addEventListener('click', async () => {
+        await savePatch({ hiddenIds: [] }, true);
+        await loadWallpapers(false);
+      });
+    }
 
     // Scene tab header: either guide text or inline record action bar
     if (isSceneTab) {
@@ -2700,15 +2742,15 @@
     for (const item of items) {
       const isScene = item.kind === 'scene';
       const applyId = isScene ? (item.recordedId || '') : item.id;
-      const isActive = Boolean(applyId && state.config.selectedId === applyId);
-      const isPending = Boolean(isScene && state.pendingSceneId === item.id);
-      const hasRerecord = Boolean(isScene && item.recordedId);
+      const isActive = Boolean(!isHiddenTab && applyId && state.config.selectedId === applyId);
+      const isPending = Boolean(!isHiddenTab && isScene && state.pendingSceneId === item.id);
+      const hasRerecord = Boolean(!isHiddenTab && isScene && item.recordedId);
 
       const card = document.createElement('div');
-      card.className = `card${isActive ? ' active' : ''}${isPending ? ' pending-rec' : ''}${hasRerecord ? ' has-rerecord' : ''}`;
+      card.className = `card${isHiddenTab ? ' hidden-card' : ''}${isActive ? ' active' : ''}${isPending ? ' pending-rec' : ''}${hasRerecord ? ' has-rerecord' : ''}`;
       card.dataset.id = item.id;
       if (applyId) card.dataset.applyId = applyId;
-      card.title = item.title;
+      card.title = isHiddenTab ? `点击单独恢复：${item.title}` : item.title;
 
       if (item.hasThumb && item.thumbUrl) {
         const img = document.createElement('img');
@@ -2725,7 +2767,12 @@
         card.appendChild(ph);
       }
 
-      if (item.kind === 'timevar') {
+      if (isHiddenTab) {
+        const restoreBadge = document.createElement('div');
+        restoreBadge.className = 'card-badge restore';
+        restoreBadge.textContent = '点此恢复';
+        card.appendChild(restoreBadge);
+      } else if (item.kind === 'timevar') {
         const tvBadge = document.createElement('div');
         tvBadge.className = 'card-badge timevar';
         tvBadge.textContent = `全天候 ${Array.isArray(item.slots) ? item.slots.length : ''}时段`;
@@ -2754,30 +2801,39 @@
         }
       }
 
-      const hideBtn = document.createElement('button');
-      hideBtn.className = 'card-hide';
-      hideBtn.type = 'button';
-      hideBtn.textContent = '×';
-      hideBtn.title = '隐藏这张壁纸（可随时在上方「恢复隐藏」中找回）';
-      hideBtn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const prevHidden = Array.isArray(state.config.hiddenIds) ? state.config.hiddenIds : [];
-        const nextHidden = prevHidden.includes(item.id) ? prevHidden : [...prevHidden, item.id];
-        const patch = { hiddenIds: nextHidden };
-        if (state.config.selectedId === item.id) {
-          patch.selectedId = '';
-        }
-        await savePatch(patch, true);
-        await loadWallpapers(false);
-      });
-      card.appendChild(hideBtn);
+      if (!isHiddenTab) {
+        const hideBtn = document.createElement('button');
+        hideBtn.className = 'card-hide';
+        hideBtn.type = 'button';
+        hideBtn.textContent = '×';
+        hideBtn.title = '隐藏这张壁纸（可随时在「已隐藏」栏单独恢复）';
+        hideBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const prevHidden = Array.isArray(state.config.hiddenIds) ? state.config.hiddenIds : [];
+          const nextHidden = prevHidden.includes(item.id) ? prevHidden : [...prevHidden, item.id];
+          const patch = { hiddenIds: nextHidden };
+          if (state.config.selectedId === item.id) {
+            patch.selectedId = '';
+          }
+          await savePatch(patch, true);
+          await loadWallpapers(false);
+        });
+        card.appendChild(hideBtn);
+      }
 
       const cap = document.createElement('div');
       cap.className = 'card-caption';
       cap.textContent = item.title;
       card.appendChild(cap);
 
-      card.addEventListener('click', () => {
+      card.addEventListener('click', async () => {
+        if (isHiddenTab) {
+          const prevHidden = Array.isArray(state.config.hiddenIds) ? state.config.hiddenIds : [];
+          const nextHidden = prevHidden.filter((id) => id !== item.id);
+          await savePatch({ hiddenIds: nextHidden }, true);
+          await loadWallpapers(false);
+          return;
+        }
         if (isScene) {
           if (item.recordedId) {
             savePatch({ enabled: true, selectedId: item.recordedId }, true);
@@ -2799,7 +2855,11 @@
       const empty = document.createElement('div');
       empty.className = 'empty';
       const info = state.scanInfo;
-      if (state.activeTab === 'custom') {
+      if (isHiddenTab) {
+        empty.innerHTML = state.search
+          ? '已隐藏列表中没有匹配的壁纸。'
+          : '当前没有已隐藏的壁纸<br/>将鼠标移到任意壁纸卡片左上角点「×」即可隐藏，随时可在这里单独恢复。';
+      } else if (state.activeTab === 'custom') {
         empty.innerHTML = '自定义文件夹暂无壁纸<br/>可在「场景」页录制入库，或点右上「目录」放入 .mp4 / .gif / 图片再点「刷新」。';
       } else if (
         info &&
