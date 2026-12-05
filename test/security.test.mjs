@@ -80,6 +80,25 @@ test('isMainAntigravityPage excludes DevTools, extensions, chrome:// and other I
     }),
     false
   );
+  // External webview / OAuth pages inside Antigravity must NOT receive injected script or API token
+  assert.equal(
+    isMainAntigravityPage({
+      type: 'page',
+      title: 'GitHub',
+      url: 'https://github.com/login/device',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/4',
+    }),
+    false
+  );
+  assert.equal(
+    isMainAntigravityPage({
+      type: 'page',
+      title: 'Antigravity - Workspace',
+      url: 'https://127.0.0.1:9369/c/demo',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/5',
+    }),
+    true
+  );
 });
 
 test('isAuthorizedRequest enforces header token on API calls and allows query token only when opted in', () => {
