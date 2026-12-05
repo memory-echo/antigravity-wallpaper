@@ -81,16 +81,16 @@ Most IDE/app wallpaper tools only support static images or plain `.mp4` videos a
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    Shortcut["Desktop / Start Menu Shortcut"] --> VBS["launch.vbs (Silent Wrapper)"]
-    VBS --> Launch["launch.ps1"]
-    Launch -->|"Cold start & splashEnabled=true"| Splash["splash.ps1 (Optional WPF Splash)"]
-    Launch -->|"Localhost CDP :9222"| AGY["Antigravity.exe"]
-    Launch -->|"Ensure daemon"| Server["server.mjs (127.0.0.1:17823)"]
-    Server <-->|"CDP Hot Injection + Random API Token"| AGY
-    Server -->|"Whitelist Media & Range Stream"| Media["custom-wallpapers / Steam Workshop"]
-    Server -.->|"Optional Scene Recording"| Rec["record-scene.ps1 (WE + FFmpeg)"]
+```text
+Desktop / Start Menu Shortcut
+  └──▶ launch.vbs (silent wrapper, no console flash)
+         └──▶ launch.ps1 (smart Node 22+ & vanilla-process check)
+                ├──▶ splash.ps1        [Optional] Parallel WPF splash (cold start, if enabled)
+                ├──▶ Antigravity.exe   Launches with --remote-debugging-port=9222 (127.0.0.1 only)
+                └──▶ server.mjs        Local helper daemon on 127.0.0.1:17823 (auto-exit watchdog)
+                       ├──▶ CDP Hot Injection ──▶ Antigravity UI (Shadow DOM panel + per-launch X-Agy-Token)
+                       ├──▶ Whitelist Media   ──▶ custom-wallpapers/ & Steam Workshop (HTTP Range stream)
+                       └──▶ record-scene.ps1  ──▶ [Optional] WE Scene -> seamless MP4 / Time-of-Day bundle
 ```
 
 ---

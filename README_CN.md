@@ -81,16 +81,16 @@
 
 ## 工作原理
 
-```mermaid
-flowchart LR
-    Shortcut["桌面 / 开始菜单快捷方式"] --> VBS["launch.vbs（无黑框启动包装）"]
-    VBS --> Launch["launch.ps1"]
-    Launch -->|"冷启动且已开启开机动画"| Splash["splash.ps1（可选 WPF 开屏）"]
-    Launch -->|"仅本机 CDP :9222"| AGY["Antigravity.exe"]
-    Launch -->|"拉起本地服务"| Server["server.mjs（127.0.0.1:17823）"]
-    Server <-->|"CDP 热注入 + 每次启动随机 Token"| AGY
-    Server -->|"白名单媒体流式服务"| Media["custom-wallpapers / Steam 创意工坊"]
-    Server -.->|"按需触发场景录制"| Rec["record-scene.ps1（WE + FFmpeg）"]
+```text
+桌面 / 开始菜单快捷方式
+  └──▶ launch.vbs（无黑框静默启动包装）
+         └──▶ launch.ps1（Node 22+ 与原版进程防呆检测）
+                ├──▶ splash.ps1        [可选] 冷启动并行 WPF 开机动画（默认关闭）
+                ├──▶ Antigravity.exe   携带仅本机参数 --remote-debugging-port=9222 启动
+                └──▶ server.mjs        本地服务 127.0.0.1:17823（随主程序退出自动结束）
+                       ├──▶ CDP 热注入       ──▶ Antigravity 界面（Shadow DOM 面板 + 随机 X-Agy-Token）
+                       ├──▶ 白名单媒体流     ──▶ custom-wallpapers/ 与 Steam 创意工坊（HTTP Range 流式播放）
+                       └──▶ record-scene.ps1 ──▶ [可选] WE 场景壁纸转无缝循环 MP4 / 原生 .pkg 多时段包
 ```
 
 ---
