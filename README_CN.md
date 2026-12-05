@@ -12,7 +12,27 @@
 
 [English](README.md) | **简体中文**
 
+<br/>
+
+<img src="docs/assets/demo.webp" alt="Antigravity Wallpaper 实机动态演示" width="100%"/>
+
+*实机演示：悬浮毛玻璃面板实时拉动柔光/模糊滑块 + Wallpaper Engine 场景壁纸「清晨 / 黄昏 / 夜晚」一键无缝切换*
+
 </div>
+
+---
+
+## 实机效果一览
+
+<p align="center">
+  <img src="docs/assets/hero-preview.webp" alt="Antigravity 浅色磨砂动态壁纸主界面" width="100%"/>
+  <sub><b>浅色磨砂动态主界面</b> — 通透无遮挡侧边栏 + 磨砂质感输入框，完美融合浅色动态壁纸</sub>
+</p>
+
+| 悬浮毛玻璃面板与实时微调 | 场景壁纸库与全天候昼夜切换 |
+| :---: | :---: |
+| ![悬浮毛玻璃控制面板](docs/assets/panel-glass.webp) | ![场景壁纸与全天候多时段切换](docs/assets/scene-timevar.webp) |
+| 实时拖动柔光、侧边栏蒙版、输入框通透度与模糊度滑块，内置 18+ 过滤开关 | 直连 Steam 创意工坊海量场景壁纸，支持一键转换入库与 **自动 / 清晨 / 白天 / 黄昏 / 夜晚** 实时切换 |
 
 ---
 
@@ -23,8 +43,6 @@
 - **零入侵、随时可还原**：通过仅监听本机的 Chrome DevTools Protocol (CDP) 热注入界面样式与悬浮控制台；Antigravity 版本升级不会炸环境，运行一条还原脚本即可完全恢复原版快捷方式。
 - **零外部 npm 依赖**：完全基于 Node.js 22+ 原生能力（内置 `WebSocket`、`http`、`crypto`）与 Windows PowerShell/WPF，下载即用，无需 `npm install`。
 - **自动守护退出**：内置进程看门狗，关闭 `Antigravity.exe` 后本地服务会自动干净退出，不留后台残留进程。
-
-> **效果展示区**：后续你可以将满意的实拍截图或动图放入 `docs/assets/`（例如磨砂主界面、右下角壁纸面板、场景壁纸分时段切换或 DIY 开机动画），并在此处展示。
 
 ---
 

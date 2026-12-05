@@ -12,7 +12,27 @@
 
 **English** | [简体中文](README_CN.md)
 
+<br/>
+
+<img src="docs/assets/demo.webp" alt="Antigravity Wallpaper Live Demo" width="100%"/>
+
+*Live demo: real-time frosted-glass slider tuning & Wallpaper Engine Scene Morning / Dusk / Night instant switching*
+
 </div>
+
+---
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/assets/hero-preview.webp" alt="Antigravity Light Frosted-Glass Workspace" width="100%"/>
+  <sub><b>Light Frosted-Glass Main Workspace</b> — Dynamic animated wallpaper with translucent sidebar and glass input bar</sub>
+</p>
+
+| Floating Glass Control Panel & Sliders | Wallpaper Engine Scene & Time-of-Day Bar |
+| :---: | :---: |
+| ![Floating Glass Control Panel](docs/assets/panel-glass.webp) | ![Wallpaper Engine Scene & Time-of-Day](docs/assets/scene-timevar.webp) |
+| Live sliders for Veil, Sidebar, Input opacity & Backdrop Blur + built-in 18+ filter | Browse 100+ Workshop Scenes, one-click convert & instant **Auto / Morning / Day / Dusk / Night** switching |
 
 ---
 
@@ -23,8 +43,6 @@
 - **Zero host modification**: Injects styles & floating controls cleanly at runtime via localhost-only Chrome DevTools Protocol (CDP). Antigravity updates will never break your install, and you can restore the original shortcut in one click.
 - **Zero external npm dependencies**: Built purely on native Node.js 22+ APIs (built-in `WebSocket`, `http`, `crypto`) and Windows PowerShell/WPF. Clone and run — no `npm install` needed.
 - **Auto-exit watchdog**: The local helper daemon automatically shuts down cleanly once `Antigravity.exe` exits, leaving zero background residue.
-
-> **Preview Showcase**: Add your favorite screenshots or GIFs under `docs/assets/` (e.g. frosted-glass workspace, floating wallpaper picker, or Scene time-of-day switching) and embed them here!
 
 ---
 
