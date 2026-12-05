@@ -18,6 +18,16 @@ $ErrorActionPreference = 'Continue'
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
 $logFile = Join-Path $PSScriptRoot 'record-scene.log'
 
+# Cap diagnostic log size at 512 KB so it never grows unbounded
+try {
+  if ((Test-Path -LiteralPath $logFile) -and ((Get-Item -LiteralPath $logFile).Length -gt 524288)) {
+    $tail = Get-Content -LiteralPath $logFile -Tail 200 -Encoding UTF8 -ErrorAction SilentlyContinue
+    if ($tail) {
+      [System.IO.File]::WriteAllLines($logFile, $tail, (New-Object System.Text.UTF8Encoding($false)))
+    }
+  }
+} catch {}
+
 function Write-Diag {
   param([string]$Line)
   try {
@@ -461,7 +471,8 @@ function Try-ExtractNativePkgTimeSlots {
     [string]$BundleDir,
     [string]$FfmpegExe,
     [string]$FfprobeExe,
-    [string]$TitleVal
+    [string]$TitleVal,
+    [string]$ParentTempDir = ''
   )
   try {
     $sceneDir = Split-Path -Parent $ProjectJsonPath
@@ -470,7 +481,8 @@ function Try-ExtractNativePkgTimeSlots {
     $pyExe = Find-PythonExe
     if (-not $pyExe) { return $false }
 
-    $tmpExtractDir = Join-Path ([System.IO.Path]::GetTempPath()) ("agy_pkg_ext_" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $baseTmp = if (-not [string]::IsNullOrWhiteSpace($ParentTempDir)) { $ParentTempDir } else { [System.IO.Path]::GetTempPath() }
+    $tmpExtractDir = Join-Path $baseTmp ("agy_pkg_ext_" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Path $tmpExtractDir -Force | Out-Null
     $slotsSpecJson = ($TimePlan.slots | ConvertTo-Json -Compress)
     $pyCode = @'
@@ -779,7 +791,7 @@ try {
     $bundleDirFast = [System.IO.Path]::ChangeExtension($OutputMp4, '.timevar')
     $titleFast = if ($Title) { $Title } elseif ($earlyTimePlan.title) { $earlyTimePlan.title } else { (Split-Path -Leaf (Split-Path -Parent $ProjectJson)) }
     Write-Status -Stage 'encoding' -Progress 30 -Message '检测到内置原版多时段高清视频，正在无损直出全天候时段包...'
-    if (Try-ExtractNativePkgTimeSlots -ProjectJsonPath $ProjectJson -TimePlan $earlyTimePlan -BundleDir $bundleDirFast -FfmpegExe $ffmpeg -FfprobeExe $ffprobe -TitleVal $titleFast) {
+    if (Try-ExtractNativePkgTimeSlots -ProjectJsonPath $ProjectJson -TimePlan $earlyTimePlan -BundleDir $bundleDirFast -FfmpegExe $ffmpeg -FfprobeExe $ffprobe -TitleVal $titleFast -ParentTempDir $tempDir) {
       if (Test-Path -LiteralPath $OutputMp4) { Remove-Item -LiteralPath $OutputMp4 -Force -ErrorAction SilentlyContinue }
       if ($ThumbDest -and (Test-Path -LiteralPath $ThumbDest)) { Remove-Item -LiteralPath $ThumbDest -Force -ErrorAction SilentlyContinue }
       Write-Diag "=== SUCCESS (NATIVE PKG TIMEVAR) === Bundle=$bundleDirFast"

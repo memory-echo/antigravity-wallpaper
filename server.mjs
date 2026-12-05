@@ -42,10 +42,80 @@ const SPLASH_DIR = path.join(__dirname, 'splash');
 const SPLASH_PS1 = path.join(__dirname, 'splash.ps1');
 const RECORD_SCENE_PS1 = path.join(__dirname, 'record-scene.ps1');
 const LOG_PATH = path.join(__dirname, 'server.log');
+const MAX_LOG_BYTES = 512 * 1024;
+let logWriteCount = 0;
+
+async function trimLogIfOversized(logFilePath) {
+  try {
+    const st = await fsp.stat(logFilePath);
+    if (st.size <= MAX_LOG_BYTES) return;
+    const raw = await fsp.readFile(logFilePath, 'utf8');
+    const kept = raw.slice(-Math.floor(MAX_LOG_BYTES / 2));
+    const nlIdx = kept.indexOf('\n');
+    const clean = nlIdx >= 0 ? kept.slice(nlIdx + 1) : kept;
+    await fsp.writeFile(logFilePath, clean, 'utf8');
+  } catch {
+    // ignore log rotation errors
+  }
+}
 
 function logError(msg) {
   const line = `[${new Date().toISOString()}] ${msg}\n`;
-  fsp.appendFile(LOG_PATH, line, 'utf8').catch(() => {});
+  logWriteCount++;
+  fsp.appendFile(LOG_PATH, line, 'utf8')
+    .then(() => {
+      if (logWriteCount % 50 === 0) {
+        trimLogIfOversized(LOG_PATH).catch(() => {});
+      }
+    })
+    .catch(() => {});
+}
+
+function removePathWithRetry(targetPath, isDir = false, attempt = 0) {
+  if (!targetPath) return;
+  const op = isDir
+    ? fsp.rm(targetPath, { recursive: true, force: true })
+    : fsp.unlink(targetPath);
+  op.catch(() => {
+    if (attempt < 2) {
+      const delay = attempt === 0 ? 450 : 1400;
+      setTimeout(() => removePathWithRetry(targetPath, isDir, attempt + 1), delay).unref();
+    }
+  });
+}
+
+async function cleanupOrphanTempFiles() {
+  // 1. Clean abandoned scene recording / pkg extraction temp artifacts in OS tmpdir
+  try {
+    const tmpRoot = os.tmpdir();
+    const entries = await fsp.readdir(tmpRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      const name = entry.name;
+      const isSceneTempDir = entry.isDirectory() && (name.startsWith('agy_scene_rec_') || name.startsWith('agy_pkg_ext_'));
+      const isSceneStatus = entry.isFile() && name.startsWith('agy_scene_status_') && (name.endsWith('.json') || name.endsWith('.json.tmp'));
+      if (!isSceneTempDir && !isSceneStatus) continue;
+      const full = path.join(tmpRoot, name);
+      if (isSceneTempDir) {
+        await fsp.rm(full, { recursive: true, force: true }).catch(() => {});
+      } else {
+        await fsp.unlink(full).catch(() => {});
+      }
+    }
+  } catch {
+    // ignore tmpdir scan errors
+  }
+
+  // 2. Clean any stray atomic config temp files left after an abrupt crash
+  try {
+    const rootEntries = await fsp.readdir(__dirname, { withFileTypes: true });
+    for (const entry of rootEntries) {
+      if (entry.isFile() && /^config\.json\.\d+\.\d+\.tmp$/i.test(entry.name)) {
+        await fsp.unlink(path.join(__dirname, entry.name)).catch(() => {});
+      }
+    }
+  } catch {
+    // ignore
+  }
 }
 
 const DEFAULT_CONFIG = {
@@ -100,7 +170,6 @@ const ALLOWED_CONFIG_KEYS = new Set([
   'buttonPos',
   'windowBounds',
   'physicalBounds',
-  'workshopDir',
 ]);
 
 const SPLASH_VIDEO_EXTS = new Set(['.mp4', '.wmv', '.mov']);
@@ -1096,10 +1165,11 @@ async function startSceneRecord({ id, duration = 14, autoApply = true, cleanHud 
     jobRef.statusFile = '';
     jobRef.tempDir = '';
     if (sf) {
-      fsp.unlink(sf).catch(() => {});
+      removePathWithRetry(sf, false);
+      removePathWithRetry(`${sf}.tmp`, false);
     }
     if (td) {
-      fsp.rm(td, { recursive: true, force: true }).catch(() => {});
+      removePathWithRetry(td, true);
     }
   });
 
@@ -1131,15 +1201,22 @@ async function cancelSceneRecord() {
     try {
       execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {
         if (tempDirToClean) {
-          fsp.rm(tempDirToClean, { recursive: true, force: true }).catch(() => {});
+          setTimeout(() => removePathWithRetry(tempDirToClean, true), 300).unref();
         }
         if (statusFileToClean) {
-          fsp.unlink(statusFileToClean).catch(() => {});
+          setTimeout(() => {
+            removePathWithRetry(statusFileToClean, false);
+            removePathWithRetry(`${statusFileToClean}.tmp`, false);
+          }, 300).unref();
         }
       });
     } catch {}
-  } else if (tempDirToClean) {
-    fsp.rm(tempDirToClean, { recursive: true, force: true }).catch(() => {});
+  } else {
+    if (tempDirToClean) removePathWithRetry(tempDirToClean, true);
+    if (statusFileToClean) {
+      removePathWithRetry(statusFileToClean, false);
+      removePathWithRetry(`${statusFileToClean}.tmp`, false);
+    }
   }
 
   // Always close any leftover WE preview window
@@ -1480,6 +1557,8 @@ server.on('error', async (err) => {
   process.exit(1);
 });
 
+await trimLogIfOversized(LOG_PATH);
+await cleanupOrphanTempFiles();
 await scanWallpapers();
 server.listen(config.serverPort, '127.0.0.1', () => {
   startLoops();

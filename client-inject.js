@@ -67,6 +67,7 @@
     sceneCleanHud: true,
     sceneRecordTimeSlots: true,
     sceneStatus: { active: false, id: '', title: '', stage: 'idle', progress: 0, message: '', error: '', resultId: '' },
+    confirmCancelScene: false,
     dismissedBannerKey: '',
     effectiveTheme: 'light',
   };
@@ -91,11 +92,15 @@
     return 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
   }
 
+  const DARK_THEME_CLASSES = new Set(['theme-dark', 'vscode-dark', 'dark-theme', 'dark']);
+  const LIGHT_THEME_CLASSES = new Set(['theme-light', 'vscode-light', 'light-theme', 'light']);
+
   function detectHostTheme() {
     const mode = state.config.themeMode || 'auto';
     if (mode === 'light' || mode === 'dark') return mode;
 
-    // 1. Check explicit theme classes / attributes on root containers
+    // 1. Check explicit theme class tokens / attributes on root containers
+    //    (exact classList token check avoids false positives on Tailwind utilities like "dark:bg-zinc-950")
     const probeNodes = [
       document.documentElement,
       document.body,
@@ -105,13 +110,15 @@
     ].filter(Boolean);
 
     for (const el of probeNodes) {
-      const cls = String(el.className || '');
-      const dataTheme = String(el.getAttribute('data-theme') || el.getAttribute('data-color-mode') || '').toLowerCase();
-      if (/\b(theme-dark|vscode-dark|dark-theme|dark)\b/i.test(cls) || dataTheme === 'dark') {
-        return 'dark';
-      }
-      if (/\b(theme-light|vscode-light|light-theme|light)\b/i.test(cls) || dataTheme === 'light') {
-        return 'light';
+      const dataTheme = String(el.getAttribute('data-theme') || el.getAttribute('data-color-mode') || '').trim().toLowerCase();
+      if (dataTheme === 'dark') return 'dark';
+      if (dataTheme === 'light') return 'light';
+      if (el.classList && el.classList.length > 0) {
+        for (const token of el.classList) {
+          const lower = token.toLowerCase();
+          if (DARK_THEME_CLASSES.has(lower)) return 'dark';
+          if (LIGHT_THEME_CLASSES.has(lower)) return 'light';
+        }
       }
     }
 
@@ -581,6 +588,29 @@
     scheduleZoneTagging(100);
   }
 
+  function isHostFadeGradient(bgImage, isDark) {
+    if (!bgImage || !bgImage.includes('linear-gradient')) return false;
+    const matches = [...bgImage.matchAll(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)/g)];
+    if (matches.length === 0) return false;
+    let hasHostStop = false;
+    for (const m of matches) {
+      const r = Number(m[1]);
+      const g = Number(m[2]);
+      const b = Number(m[3]);
+      const a = m[4] === undefined ? 1 : Number(m[4]);
+      if (a <= 0.05) continue;
+      const spread = Math.max(r, g, b) - Math.min(r, g, b);
+      // Never hide colorful accent gradients (e.g. progress waves, badges)
+      if (spread >= 40) return false;
+      if (isDark) {
+        if (r <= 56 && g <= 60 && b <= 72 && spread <= 18) hasHostStop = true;
+      } else {
+        if (r >= 225 && g >= 225 && b >= 225 && spread <= 18) hasHostStop = true;
+      }
+    }
+    return hasHostStop;
+  }
+
   // ============================================================================
   // Smart Adaptive-Glass DOM Zone Tagger (Light + Dark, Streaming-Safe)
   // ============================================================================
@@ -676,11 +706,10 @@
       const st = getComputedStyle(el);
       if (st.position === 'fixed' && Number(st.zIndex) >= 40) continue;
 
-      // Gradient fade masks above composer (both light & dark)
+      // Neutral host gradient fade masks above composer (protects colorful UI gradients)
       if (
         st.pointerEvents === 'none' &&
-        st.backgroundImage &&
-        st.backgroundImage.includes('linear-gradient')
+        isHostFadeGradient(st.backgroundImage, isDark)
       ) {
         setZone(el, 'fade-mask');
         continue;
@@ -769,6 +798,20 @@
   const onWindowLayoutEvent = () => scheduleZoneTagging(120);
   let onWindowResizePanel = null;
   let onDocumentKeydown = null;
+  let themeAttrObserver = null;
+  let colorSchemeMedia = null;
+  let onColorSchemeChange = null;
+
+  function onHostThemeMaybeChanged() {
+    if ((state.config.themeMode || 'auto') !== 'auto') return;
+    const detected = detectHostTheme();
+    if (detected !== state.effectiveTheme) {
+      syncHostThemeClass();
+      syncUiControls();
+      renderGrid();
+      scheduleZoneTagging(60);
+    }
+  }
 
   let observerStarted = false;
   let activeObserver = null;
@@ -789,6 +832,37 @@
       }
     });
     activeObserver.observe(document.body, { childList: true, subtree: true });
+
+    // Watch root theme attributes so Light/Dark switches apply immediately in 'auto' mode
+    themeAttrObserver = new MutationObserver(() => {
+      onHostThemeMaybeChanged();
+    });
+    const themeTargets = [
+      document.documentElement,
+      document.body,
+      document.querySelector('#root'),
+      document.querySelector('#root > div'),
+      document.querySelector('.agy-shell'),
+    ].filter(Boolean);
+    for (const el of themeTargets) {
+      try {
+        themeAttrObserver.observe(el, {
+          attributes: true,
+          attributeFilter: ['class', 'data-theme', 'data-color-mode', 'style'],
+        });
+      } catch {}
+    }
+
+    try {
+      if (window.matchMedia) {
+        colorSchemeMedia = window.matchMedia('(prefers-color-scheme: dark)');
+        onColorSchemeChange = () => onHostThemeMaybeChanged();
+        if (typeof colorSchemeMedia.addEventListener === 'function') {
+          colorSchemeMedia.addEventListener('change', onColorSchemeChange);
+        }
+      }
+    } catch {}
+
     window.addEventListener('resize', onWindowLayoutEvent, { passive: true });
     window.addEventListener('pointerup', onWindowLayoutEvent, { passive: true });
   }
@@ -813,6 +887,15 @@
       try { activeObserver.disconnect(); } catch {}
       activeObserver = null;
     }
+    if (themeAttrObserver) {
+      try { themeAttrObserver.disconnect(); } catch {}
+      themeAttrObserver = null;
+    }
+    if (colorSchemeMedia && onColorSchemeChange && typeof colorSchemeMedia.removeEventListener === 'function') {
+      try { colorSchemeMedia.removeEventListener('change', onColorSchemeChange); } catch {}
+    }
+    colorSchemeMedia = null;
+    onColorSchemeChange = null;
     window.removeEventListener('resize', onWindowLayoutEvent);
     window.removeEventListener('pointerup', onWindowLayoutEvent);
     if (onWindowResizePanel) window.removeEventListener('resize', onWindowResizePanel);
@@ -1033,14 +1116,16 @@
     }
     state.sceneStatus = {
       active: false,
-      id: '',
+      id: `cancelled_${Date.now()}`,
       title: '',
-      stage: 'idle',
+      stage: 'cancelled',
       progress: 0,
-      message: '',
+      message: '未保存未完成进度，已自动清理全部临时文件。',
       error: '',
       resultId: '',
     };
+    state.confirmCancelScene = false;
+    state.dismissedBannerKey = '';
     renderSceneBanner();
   }
 
@@ -1866,6 +1951,43 @@
         .panel.dark .switch { background: #475569; }
         .panel.dark .switch.on { background: #3b82f6; }
         .panel.dark .link-btn { color: #60a5fa; }
+        .rec-confirm {
+          margin-top: 6px;
+          padding: 7px 9px;
+          border-radius: 8px;
+          background: rgba(254, 242, 242, 0.92);
+          border: 1px solid rgba(239, 68, 68, 0.25);
+          color: #991b1b;
+          font-size: 11px;
+          line-height: 1.5;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .rec-confirm-actions {
+          display: flex;
+          justify-content: flex-end;
+          gap: 6px;
+        }
+        .danger-btn {
+          height: 26px;
+          padding: 0 10px;
+          border-radius: 7px;
+          border: none;
+          background: #dc2626;
+          color: #ffffff;
+          font-size: 11px;
+          font-weight: 500;
+          cursor: pointer;
+        }
+        .danger-btn:hover { background: #b91c1c; }
+        .tv-opt-label { color: #3730a3; }
+        .panel.dark .tv-opt-label { color: #a5b4fc; }
+        .panel.dark .rec-confirm {
+          background: rgba(69, 10, 10, 0.65);
+          border-color: rgba(248, 113, 113, 0.35);
+          color: #fecaca;
+        }
       </style>
 
       <button class="trigger" id="triggerBtn" title="壁纸与玻璃外观">
@@ -2123,9 +2245,10 @@
         t.classList.toggle('active', t === btn);
       }
       const isSplash = state.activeTab === 'splash';
+      const isCustom = state.activeTab === 'custom';
       refs.searchRow.style.display = isSplash ? 'none' : 'flex';
-      if (refs.scopeRow) refs.scopeRow.style.display = isSplash ? 'none' : 'flex';
-      refs.filterRow.style.display = isSplash ? 'none' : 'flex';
+      if (refs.scopeRow) refs.scopeRow.style.display = (isSplash || isCustom) ? 'none' : 'flex';
+      refs.filterRow.style.display = (isSplash || isCustom) ? 'none' : 'flex';
       refs.footerArea.style.display = isSplash ? 'none' : 'flex';
       if (isSplash) {
         loadSplash();
@@ -2328,16 +2451,13 @@
 
     const parts = [];
     if (info.effectiveScope === 'current-account' && info.activeSteamAccount) {
-      const label = info.activeSteamAccount.personaName
-        ? `Steam: ${info.activeSteamAccount.personaName}`
-        : `Steam #${info.activeSteamAccount.accountId}`;
-      parts.push(label);
+      parts.push('当前账号');
     } else if (info.fallbackReason === 'no-active-account') {
       parts.push('未识别登录账号，已回退本机已安装');
     } else if (info.fallbackReason === 'no-acf') {
       parts.push('无 Steam 清单，已扫描目录全部');
     } else if (info.effectiveScope === 'installed') {
-      parts.push(`已扫 ${dirs.length} 个 Steam 库`);
+      parts.push(`本机已安装（${dirs.length} 个 Steam 库）`);
     }
 
     const filteredTotal = (info.filteredOtherAccounts || 0) + (info.filteredOrphans || 0);
@@ -2400,10 +2520,13 @@
   function renderSceneBanner() {
     if (!refs.recBanner) return;
     const st = state.sceneStatus || {};
+    if (!st.active) {
+      state.confirmCancelScene = false;
+    }
     const bannerKey = `${st.stage}|${st.id}|${st.resultId}|${st.error}`;
     const shouldShow =
       st.active ||
-      ((st.stage === 'done' || st.stage === 'error') && bannerKey !== state.dismissedBannerKey);
+      ((st.stage === 'done' || st.stage === 'error' || st.stage === 'cancelled') && bannerKey !== state.dismissedBannerKey);
 
     refs.recBanner.className = 'rec-banner';
     if (!shouldShow) {
@@ -2417,27 +2540,56 @@
 
     const titleText = st.active
       ? `正在录制：${escapeHtml(st.title || '场景壁纸')}（${Math.round(st.progress || 0)}%）`
-      : (st.stage === 'done' ? `录制完成：${escapeHtml(st.title || '')}` : `录制失败`);
+      : (st.stage === 'done'
+        ? `录制完成：${escapeHtml(st.title || '')}`
+        : (st.stage === 'cancelled' ? '已中断录制' : '录制失败'));
     const msgText = st.stage === 'error' && st.error ? st.error : (st.message || '');
+
+    const confirmHtml = (st.active && state.confirmCancelScene)
+      ? `
+      <div class="rec-confirm">
+        <div>确认中断当前录制吗？中断后不会保存已录制进度，所有临时文件将自动清理、不留残留垃圾。</div>
+        <div class="rec-confirm-actions">
+          <button class="icon-btn" id="recKeepGoingBtn" type="button">继续录制</button>
+          <button class="danger-btn" id="recConfirmCancelBtn" type="button">确认中断并清理</button>
+        </div>
+      </div>`
+      : '';
 
     refs.recBanner.innerHTML = `
       <div class="rec-top">
         <strong>${titleText}</strong>
-        <button class="icon-btn" id="recBannerBtn" type="button">${st.active ? '取消' : '关闭'}</button>
+        <button class="icon-btn" id="recBannerBtn" type="button">${st.active ? (state.confirmCancelScene ? '收起确认' : '取消') : '关闭'}</button>
       </div>
       <div class="rec-msg">${escapeHtml(msgText)}</div>
       ${st.active ? `<div class="rec-bar-bg"><div class="rec-bar-fill" style="width:${Math.max(5, Math.min(100, Number(st.progress) || 5))}%"></div></div>` : ''}
+      ${confirmHtml}
     `;
 
     const btn = shadow.getElementById('recBannerBtn');
     if (btn) {
       btn.addEventListener('click', () => {
         if (st.active) {
-          cancelSceneRecording();
+          state.confirmCancelScene = !state.confirmCancelScene;
+          renderSceneBanner();
         } else {
           state.dismissedBannerKey = bannerKey;
           renderSceneBanner();
         }
+      });
+    }
+    const keepBtn = shadow.getElementById('recKeepGoingBtn');
+    if (keepBtn) {
+      keepBtn.addEventListener('click', () => {
+        state.confirmCancelScene = false;
+        renderSceneBanner();
+      });
+    }
+    const confirmBtn = shadow.getElementById('recConfirmCancelBtn');
+    if (confirmBtn) {
+      confirmBtn.addEventListener('click', () => {
+        state.confirmCancelScene = false;
+        cancelSceneRecording();
       });
     }
   }
@@ -2483,7 +2635,7 @@
             <input id="sceneCleanHudChk" type="checkbox" ${state.sceneCleanHud !== false ? 'checked' : ''} style="accent-color:#2563eb; cursor:pointer;" />
           </label>
           ${hasTv ? `
-          <label class="row-between" style="font-size:11.5px; cursor:pointer; user-select:none; color:#3730a3;">
+          <label class="row-between tv-opt-label" style="font-size:11.5px; cursor:pointer; user-select:none;">
             <span>全天候多时段（共 ${pendingItem.timeSlotCount} 时段，随时间自动变）</span>
             <input id="sceneTimeSlotsChk" type="checkbox" ${state.sceneRecordTimeSlots !== false ? 'checked' : ''} style="accent-color:#4f46e5; cursor:pointer;" />
           </label>` : ''}

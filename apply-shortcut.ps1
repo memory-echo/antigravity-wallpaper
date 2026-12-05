@@ -213,16 +213,53 @@ foreach ($t in $targets) {
     }
   }
 
-  $sc = $wshell.CreateShortcut($t.Lnk)
-  $sc.TargetPath = $wscriptExe
-  $sc.Arguments = "`"$vbsPath`""
-  $sc.WorkingDirectory = $root
-  if ($resolvedAgExe -and (Test-Path -LiteralPath $resolvedAgExe)) {
-    $sc.IconLocation = "$resolvedAgExe,0"
+  $saveTarget = $t.Lnk
+  $usedUserFallback = $false
+  try {
+    $sc = $wshell.CreateShortcut($saveTarget)
+    $sc.TargetPath = $wscriptExe
+    $sc.Arguments = "`"$vbsPath`""
+    $sc.WorkingDirectory = $root
+    if ($resolvedAgExe -and (Test-Path -LiteralPath $resolvedAgExe)) {
+      $sc.IconLocation = "$resolvedAgExe,0"
+    }
+    $sc.Save()
+  } catch {
+    # Common Desktop (C:\Users\Public\Desktop) may deny non-admin writes; fall back cleanly to user Desktop
+    $userDesktop = [Environment]::GetFolderPath('Desktop')
+    $fallbackLnk = Join-Path $userDesktop 'Antigravity (Wallpaper).lnk'
+    if ($userDesktop -and ($saveTarget -ne $fallbackLnk)) {
+      try {
+        $sc2 = $wshell.CreateShortcut($fallbackLnk)
+        $sc2.TargetPath = $wscriptExe
+        $sc2.Arguments = "`"$vbsPath`""
+        $sc2.WorkingDirectory = $root
+        if ($resolvedAgExe -and (Test-Path -LiteralPath $resolvedAgExe)) {
+          $sc2.IconLocation = "$resolvedAgExe,0"
+        }
+        $sc2.Save()
+        $saveTarget = $fallbackLnk
+        $usedUserFallback = $true
+        $manifest[$t.Key] = [ordered]@{
+          name    = '桌面独立壁纸快捷方式'
+          lnk     = $fallbackLnk
+          bak     = ''
+          created = $true
+        }
+      } catch {
+        if ($Gui -and (Get-Command Show-AgyDialog -ErrorAction SilentlyContinue)) {
+          [void](Show-AgyDialog -Badge '权限提示' -Title '无法写入目标快捷方式' -Message "写入 $($t.Lnk) 失败：$($_.Exception.Message)" -Hint '可尝试右键以管理员身份运行，或选择在个人桌面创建独立快捷方式。' -PrimaryText '知道了')
+        } else {
+          Write-Warning "写入$($t.Name)失败：$($_.Exception.Message)"
+        }
+        continue
+      }
+    } else {
+      throw
+    }
   }
-  $sc.Save()
-  $actionWord = if ($existed) { '已更新' } else { '已创建' }
-  $line = "$actionWord$($t.Name)：$($t.Lnk)"
+  $actionWord = if ($usedUserFallback) { '原快捷方式位于只读公共桌面，已改为在个人桌面创建' } elseif ($existed) { '已更新' } else { '已创建' }
+  $line = "$actionWord$($t.Name)：$saveTarget"
   $summaryLines.Add($line)
   if (-not $Gui) { Write-Output $line }
 }
