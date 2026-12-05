@@ -71,9 +71,9 @@ Most IDE/app wallpaper tools only support static images or plain `.mp4` videos a
 
 | Category | Highlights |
 | :--- | :--- |
-| **Frosted-Glass Light Theme** | Floating draggable trigger button + live sliders for **Veil Opacity**, **Sidebar Opacity**, **Input Opacity**, **Content Opacity**, **Backdrop Blur**, **Brightness**, and **Saturation**. |
+| **Adaptive Light & Dark Glass Theme** | Auto-detects Antigravity's Light or Dark mode (with manual **Auto / Light / Dark** switch) + draggable glass panel with live sliders for **Veil Opacity**, **Sidebar Opacity**, **Input Opacity**, **Content Opacity**, **Backdrop Blur**, **Brightness**, and **Saturation**. |
 | **Local Custom Wallpapers** | Drop `.mp4`, `.webm`, `.mov`, `.m4v`, `.gif`, `.png`, `.jpg`, `.jpeg`, `.webp` directly into `custom-wallpapers/` and apply immediately with HTTP Range streaming. |
-| **Wallpaper Engine Integration** | Auto-detects Steam libraries across **any drive** (`HKCU\Software\Valve\Steam` + `libraryfolders.vdf`), listing local **Video**, **Web**, and **Scene** Workshop items with built-in NSFW/18+ filtering. |
+| **Smart Wallpaper Engine Integration** | Scans **all** Steam libraries across drives (modern & legacy `libraryfolders.vdf`), **defaults to the currently logged-in Steam account's subscriptions** (`appworkshop_431960.acf` + automatic rescue of frequently used shared wallpapers from WE `config.json`), filters unsubscribed orphans & broken folders, and supports per-card hide + NSFW/18+ filtering. |
 | **Scene Wallpaper Conversion & Time-of-Day** | One-click conversion of Wallpaper Engine **Scene** wallpapers into seamless looping `.mp4` (using `wallpaper64.exe` + FFmpeg), including automatic multi-slot **Morning / Day / Dusk / Night** extraction & real-time time-of-day switching. |
 | **Optional DIY Parallel Splash Screen** | Disabled by default so new users get zero surprise popups. Turn it on anytime in the **Splash** tab to play your own `.mp4 / .wmv / .mov` video (or the built-in minimalist sparkle animation) in parallel while Antigravity cold-starts, with multi-monitor DWM 1:1 window tracking. |
 
@@ -84,12 +84,12 @@ Most IDE/app wallpaper tools only support static images or plain `.mp4` videos a
 ```text
 Desktop / Start Menu Shortcut
   └──▶ launch.vbs (silent wrapper, no console flash)
-         └──▶ launch.ps1 (smart Node 22+ & vanilla-process check)
+         └──▶ launch.ps1 (Node 22+ / CDP port-conflict / vanilla-process check)
                 ├──▶ splash.ps1        [Optional] Parallel WPF splash (cold start, if enabled)
                 ├──▶ Antigravity.exe   Launches with --remote-debugging-port=9222 (127.0.0.1 only)
                 └──▶ server.mjs        Local helper daemon on 127.0.0.1:17823 (auto-exit watchdog)
-                       ├──▶ CDP Hot Injection ──▶ Antigravity UI (Shadow DOM panel + per-launch X-Agy-Token)
-                       ├──▶ Whitelist Media   ──▶ custom-wallpapers/ & Steam Workshop (HTTP Range stream)
+                       ├──▶ CDP Hot Injection ──▶ Antigravity UI (target verification + Shadow DOM + X-Agy-Token)
+                       ├──▶ Whitelist Media   ──▶ custom-wallpapers/ & multi-library Steam Workshop (account-scoped)
                        └──▶ record-scene.ps1  ──▶ [Optional] WE Scene -> seamless MP4 / Time-of-Day bundle
 ```
 
@@ -98,7 +98,7 @@ Desktop / Start Menu Shortcut
 ## Requirements
 
 - **OS**: Windows 10 / Windows 11 (x64)
-- **Runtime**: [Node.js](https://nodejs.org/) **22.0+** (required for built-in global `WebSocket`)
+- **Runtime**: [Node.js](https://nodejs.org/) **22.0+** (required for built-in global `WebSocket`; auto-detects standard installs as well as nvm / Volta / Scoop)
 - **Host App**: Antigravity installed locally (auto-detected from `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe` and standard paths)
 - **Optional**:
   - Steam **Wallpaper Engine** (only needed if you want to browse your Workshop wallpapers)
@@ -149,7 +149,7 @@ Simply double-click **`restore-shortcut.vbs`** (or run `powershell -ExecutionPol
    - You **do not** need to open Steam or Wallpaper Engine beforehand — if Wallpaper Engine is not running, the script automatically launches `wallpaper64.exe` into your system tray (and leaves it in the tray afterward).
    - Video-backed multi-time-slot `.pkg` scenes extract losslessly in ~3 seconds **silently in the background with zero window popup**.
    - Real-time rendered 3D/effect scenes will **briefly pop up a standalone preview window** for ~12–20 seconds to capture frames. It **never changes your desktop wallpaper**; just avoid covering the preview window during those seconds. As soon as capture finishes, the window closes automatically and MP4 encoding finishes silently in the background.
-3. **After Antigravity updates ("Restart to apply update")**: The official updater relaunches plain `Antigravity.exe` without `--remote-debugging-port=9222`, so the wallpaper temporarily won't show on that one relaunch. Just close Antigravity once and reopen it from your wallpaper shortcut (using **Option B** dedicated shortcut above guarantees updates never reset your shortcut).
+3. **After Antigravity updates ("Restart to apply update")**: The official updater relaunches plain `Antigravity.exe` without `--remote-debugging-port=9222`, so the wallpaper temporarily won't show on that one relaunch. Just close Antigravity once and reopen it from your wallpaper shortcut (using **Create Dedicated Shortcut** above guarantees updates never reset your shortcut).
 4. **DIY Splash Screen is OFF by default**: New installs start cleanly with zero startup popups. Turn it on anytime in the **Splash** tab; after your first normal launch, your actual window bounds (`physicalBounds`) are saved automatically for accurate single- and multi-monitor alignment.
 5. **Custom paths & ports**: If `Antigravity.exe` or Steam Workshop isn't auto-detected, or ports `9222` / `17823` conflict with another app, simply edit `config.json` (see [`config.example.json`](config.example.json)).
 
@@ -158,7 +158,7 @@ Simply double-click **`restore-shortcut.vbs`** (or run `powershell -ExecutionPol
 ## Usage Tips
 
 ### Adding Local Wallpapers
-Open the floating panel → **Custom** tab → click **Open Folder** (or open `custom-wallpapers/`), drop any video/GIF/image inside, then click **Refresh**.
+Open the floating panel → **Custom** tab → click **Folder** (or open `custom-wallpapers/`), drop any video/GIF/image inside, then click **Refresh**.
 
 ### DIY Parallel Splash Screen (Optional)
 1. Open the floating panel → **Splash** tab.
@@ -170,6 +170,8 @@ Open the floating panel → **Custom** tab → click **Open Folder** (or open `c
 
 ### Configuration (`config.json`)
 `config.json` is generated automatically on first save. You can reference [`config.example.json`](config.example.json) for all available fields, including advanced overrides:
+- `themeMode`: `auto` (follows Antigravity Light/Dark), `light`, or `dark`
+- `workshopScope`: `current-account` (default: active Steam account subscriptions), `installed` (all valid installed items), or `custom-only`
 - `antigravityExe`: custom path to `Antigravity.exe` (leave empty for auto-detection)
 - `workshopDir`: custom Steam Workshop `431960` folder path (leave empty for auto-detection across all Steam libraries)
 - `cdpPort` / `serverPort`: customize local ports if `9222` or `17823` conflicts with another tool
@@ -178,9 +180,9 @@ Open the floating panel → **Custom** tab → click **Open Folder** (or open `c
 
 ## Security & Privacy
 
-- **Loopback-only binding**: Both the HTTP helper (`127.0.0.1:17823`) and Antigravity's CDP flag (`--remote-debugging-address=127.0.0.1`) bind strictly to localhost — never exposed to LAN or public networks.
-- **Per-launch API Token**: Every time `server.mjs` starts, it generates a random 48-char hex `X-Agy-Token` and passes it exclusively to the injected Antigravity UI via local CDP. All state-mutating `POST` endpoints reject unauthorized cross-site requests with `401 Unauthorized`.
-- **Whitelisted media serving**: File endpoints serve only registered wallpaper IDs verified with `isInsideDir()` path-traversal protection.
+- **Loopback-only binding & CDP verification**: Both the HTTP helper (`127.0.0.1:17823`) and Antigravity's CDP flag (`--remote-debugging-address=127.0.0.1`) bind strictly to localhost, and `/json/version` is verified before attaching so other browsers/IDEs sharing port `9222` are never injected.
+- **Full Per-Launch API Token Auth**: Every time `server.mjs` starts, it generates a random 48-char hex `X-Agy-Token` passed exclusively to the injected Antigravity UI via local CDP. Aside from minimal `/api/health` and `/api/ready`, all config, wallpaper listing, media streaming, and mutating endpoints enforce this token to prevent arbitrary websites from reading local wallpaper lists or settings.
+- **Whitelisted media serving**: File endpoints serve only registered wallpaper IDs verified with cross-platform case-aware `isInsideDir()` path-traversal protection.
 - **Zero telemetry**: Everything runs 100% locally on your machine.
 
 ---

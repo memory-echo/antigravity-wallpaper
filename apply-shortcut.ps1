@@ -54,19 +54,26 @@ function Resolve-AntigravityExe {
 }
 
 function Find-DesktopShortcut {
-  $desktop = [Environment]::GetFolderPath('Desktop')
-  if (-not $desktop -or -not (Test-Path -LiteralPath $desktop)) { return $null }
+  $desktopDirs = @(
+    [Environment]::GetFolderPath('Desktop'),
+    [Environment]::GetFolderPath('CommonDesktopDirectory')
+  ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
 
-  $direct = Join-Path $desktop 'Antigravity.lnk'
-  if (Test-Path -LiteralPath $direct) { return $direct }
+  foreach ($desktop in $desktopDirs) {
+    $direct = Join-Path $desktop 'Antigravity.lnk'
+    if (Test-Path -LiteralPath $direct) { return $direct }
+  }
 
   # Also check one-level subfolders on Desktop (e.g. Desktop\Tools\Antigravity.lnk)
-  $nested = Get-ChildItem -LiteralPath $desktop -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-    $candidate = Join-Path $_.FullName 'Antigravity.lnk'
-    if (Test-Path -LiteralPath $candidate) { $candidate }
-  } | Select-Object -First 1
+  foreach ($desktop in $desktopDirs) {
+    $nested = Get-ChildItem -LiteralPath $desktop -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+      $candidate = Join-Path $_.FullName 'Antigravity.lnk'
+      if (Test-Path -LiteralPath $candidate) { $candidate }
+    } | Select-Object -First 1
+    if ($nested) { return $nested }
+  }
 
-  return $nested
+  return $null
 }
 
 if (-not (Test-Path -LiteralPath $vbsPath)) {

@@ -10,7 +10,8 @@
   [string]$CleanHud = 'true',
   [string]$RecordTimeSlots = 'auto',
   [string]$Title = '',
-  [string]$StatusFile = ''
+  [string]$StatusFile = '',
+  [string]$TempDir = ''
 )
 
 $ErrorActionPreference = 'Continue'
@@ -544,9 +545,9 @@ with open(pkg_path, 'rb') as f:
             [ffprobe_exe, '-v', 'error', '-select_streams', 'v:0',
              '-show_entries', 'stream=codec_name,pix_fmt',
              '-of', 'default=noprint_wrappers=1', raw_path],
-            capture_output=True, text=True
+            capture_output=True, encoding='utf-8', errors='replace'
         )
-        info = pr.stdout.lower()
+        info = (pr.stdout or '').lower()
         if 'h264' in info and 'yuv420p' in info:
             subprocess.run([ffmpeg_exe, '-y', '-hide_banner', '-loglevel', 'error',
                             '-i', raw_path, '-c:v', 'copy', '-movflags', '+faststart', '-an', final_mp4], check=True)
@@ -634,11 +635,15 @@ function Find-WallpaperEngineExe {
           $lib = $m.Groups[1].Value -replace '\\\\', '\'
           if ($lib -and (Test-Path -LiteralPath $lib)) { $steamRoots.Add($lib) }
         }
+        foreach ($m in [regex]::Matches($vdf, '(?m)^\s*"\d+"\s+"([A-Za-z]:[^"]+)"')) {
+          $lib = $m.Groups[1].Value -replace '\\\\', '\'
+          if ($lib -and (Test-Path -LiteralPath $lib)) { $steamRoots.Add($lib) }
+        }
       }
     }
   } catch {}
 
-  foreach ($fallback in @('C:\Program Files (x86)\Steam', 'C:\Program Files\Steam', 'D:\Steam', 'D:\SteamLibrary', 'E:\Steam', 'E:\SteamLibrary', 'F:\SteamLibrary')) {
+  foreach ($fallback in @('C:\Program Files (x86)\Steam', 'C:\Program Files\Steam', 'D:\Steam', 'D:\SteamLibrary', 'E:\Steam', 'E:\SteamLibrary', 'F:\Steam', 'F:\SteamLibrary', 'G:\Steam', 'G:\SteamLibrary', 'H:\Steam', 'H:\SteamLibrary')) {
     if (Test-Path -LiteralPath $fallback) { $steamRoots.Add($fallback) }
   }
 
@@ -732,7 +737,7 @@ try { [AgySceneWin]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null } ca
 
 $winName = 'AGY_SCENE_REC'
 $weExe = $null
-$tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("agy_scene_rec_" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$tempDir = if (-not [string]::IsNullOrWhiteSpace($TempDir)) { $TempDir } else { Join-Path ([System.IO.Path]::GetTempPath()) ("agy_scene_rec_" + [Guid]::NewGuid().ToString('N').Substring(0, 8)) }
 $rawMp4 = Join-Path $tempDir 'raw.mp4'
 $tmpOutMp4 = Join-Path $tempDir 'loop.mp4'
 $hadWeUiBefore = $false
@@ -1045,6 +1050,10 @@ try {
   }
 
   Move-Item -LiteralPath $tmpOutMp4 -Destination $OutputMp4 -Force
+  $staleBundle = [System.IO.Path]::ChangeExtension($OutputMp4, '.timevar')
+  if ($staleBundle -and (Test-Path -LiteralPath $staleBundle)) {
+    Remove-Item -LiteralPath $staleBundle -Recurse -Force -ErrorAction SilentlyContinue
+  }
   Write-Diag "=== SUCCESS === Output=$OutputMp4"
   Write-Status -Stage 'done' -Progress 100 -Message '录制完成，已自动入库并应用！' -OutputFile $OutputMp4
   exit 0

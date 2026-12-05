@@ -2,10 +2,18 @@
   const boot = window.__AGY_WP_BOOTSTRAP__ || {};
   const SERVER_URL = boot.serverUrl || 'http://127.0.0.1:17823';
   const API_TOKEN = boot.apiToken || '';
-  const INJECT_VERSION = 8;
+  const INJECT_VERSION = 9;
 
   function apiHeaders(extra = {}) {
     return API_TOKEN ? { 'X-Agy-Token': API_TOKEN, ...extra } : { ...extra };
+  }
+
+  function authAssetUrl(relPath) {
+    if (!relPath) return '';
+    const base = `${SERVER_URL}${relPath}`;
+    if (!API_TOKEN || relPath.startsWith('/web/')) return base;
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}t=${encodeURIComponent(API_TOKEN)}`;
   }
 
   if (window.__AGY_WP_LOADED__ && window.__AGY_WP_VERSION__ === INJECT_VERSION) {
@@ -24,6 +32,9 @@
     enabled: true,
     paused: false,
     hideAdult: true,
+    themeMode: 'auto',
+    workshopScope: 'current-account',
+    hiddenIds: [],
     selectedId: '',
     timeSlotOverride: 'auto',
     veilOpacity: 0.36,
@@ -38,27 +49,109 @@
     splashVolume: 0.6,
     splashFile: '',
     buttonPos: { right: 18, bottom: 18 },
+    workshopDir: '',
   };
 
   let state = {
     config: { ...DEFAULT_UI, ...(boot.config || {}) },
     wallpapers: [],
-    counts: { total: 0, video: 0, web: 0, custom: 0, scene: 0, hiddenAdult: 0, hideAdult: true },
-    splash: { enabled: true, muted: true, activeFile: '', files: [] },
+    counts: { total: 0, video: 0, web: 0, custom: 0, scene: 0, hiddenAdult: 0, hiddenByUser: 0, hideAdult: true },
+    scanInfo: null,
+    splash: { enabled: false, muted: true, activeFile: '', files: [] },
     panelOpen: false,
     activeTab: 'all', // 'all' | 'video' | 'scene' | 'custom' | 'splash'
     search: '',
-    slidersOpen: true,
+    advancedSlidersOpen: false,
     pendingSceneId: '',
     sceneDuration: 14,
     sceneCleanHud: true,
     sceneRecordTimeSlots: true,
     sceneStatus: { active: false, id: '', title: '', stage: 'idle', progress: 0, message: '', error: '', resultId: '' },
     dismissedBannerKey: '',
+    effectiveTheme: 'light',
   };
 
   // ============================================================================
-  // Global Light-Glass Theme Styles
+  // Dual-Theme (Light / Dark) Auto-Detector
+  // ============================================================================
+  function parseRgba(bg) {
+    if (!bg || bg === 'transparent') return null;
+    const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/.exec(bg.trim());
+    if (!m) return null;
+    return {
+      r: Number(m[1]),
+      g: Number(m[2]),
+      b: Number(m[3]),
+      a: m[4] === undefined ? 1 : Number(m[4]),
+    };
+  }
+
+  function colorLuminance(c) {
+    if (!c) return 0;
+    return 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+  }
+
+  function detectHostTheme() {
+    const mode = state.config.themeMode || 'auto';
+    if (mode === 'light' || mode === 'dark') return mode;
+
+    // 1. Check explicit theme classes / attributes on root containers
+    const probeNodes = [
+      document.documentElement,
+      document.body,
+      document.querySelector('#root'),
+      document.querySelector('#root > div'),
+      document.querySelector('.agy-shell'),
+    ].filter(Boolean);
+
+    for (const el of probeNodes) {
+      const cls = String(el.className || '');
+      const dataTheme = String(el.getAttribute('data-theme') || el.getAttribute('data-color-mode') || '').toLowerCase();
+      if (/\b(theme-dark|vscode-dark|dark-theme|dark)\b/i.test(cls) || dataTheme === 'dark') {
+        return 'dark';
+      }
+      if (/\b(theme-light|vscode-light|light-theme|light)\b/i.test(cls) || dataTheme === 'light') {
+        return 'light';
+      }
+    }
+
+    // 2. Inspect text color luminance (reliable even after backgrounds become transparent)
+    const textHost = document.querySelector('#root') || document.body;
+    if (textHost) {
+      const fg = parseRgba(getComputedStyle(textHost).color);
+      if (fg && fg.a > 0.4) {
+        const lum = colorLuminance(fg);
+        if (lum >= 155) return 'dark';
+        if (lum <= 115) return 'light';
+      }
+    }
+
+    // 3. Fallback to OS color-scheme preference
+    try {
+      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        return 'dark';
+      }
+    } catch {}
+    return 'light';
+  }
+
+  function syncHostThemeClass() {
+    const nextTheme = detectHostTheme();
+    state.effectiveTheme = nextTheme;
+    const isDark = nextTheme === 'dark';
+    document.documentElement.classList.toggle('agy-wp-theme-dark', isDark);
+    document.documentElement.classList.toggle('agy-wp-theme-light', !isDark);
+    if (refs && refs.panel) {
+      refs.panel.classList.toggle('dark', isDark);
+    }
+    if (refs && refs.triggerBtn) {
+      refs.triggerBtn.classList.toggle('dark', isDark);
+    }
+    return isDark;
+  }
+
+  // ============================================================================
+  // Global Adaptive Glass Theme Styles (Light + Dark)
   // ============================================================================
   const STYLE_ID = 'agy-wp-global-style';
   function ensureGlobalStyle() {
@@ -77,6 +170,31 @@
         --agy-blur: 14px;
         --agy-brightness: 1.04;
         --agy-saturation: 1.05;
+        --agy-surface-rgb: 255, 255, 255;
+        --agy-bg-fallback: #f8fafc;
+        --agy-glass-border: rgba(255, 255, 255, 0.72);
+        --agy-soft-border: rgba(255, 255, 255, 0.48);
+        --agy-dialog-border: rgba(15, 23, 42, 0.08);
+        --agy-hover-bg: rgba(255, 255, 255, 0.40);
+        --agy-bubble-alpha: 0.56;
+        --agy-code-alpha: 0.42;
+        --agy-pre-alpha: 0.78;
+        --agy-muted-alpha: 0.40;
+        --agy-shadow-color: rgba(15, 23, 42, 0.06);
+      }
+
+      html.agy-wp-theme-dark {
+        --agy-surface-rgb: 14, 18, 28;
+        --agy-bg-fallback: #0b0f19;
+        --agy-glass-border: rgba(255, 255, 255, 0.14);
+        --agy-soft-border: rgba(255, 255, 255, 0.10);
+        --agy-dialog-border: rgba(255, 255, 255, 0.14);
+        --agy-hover-bg: rgba(255, 255, 255, 0.11);
+        --agy-bubble-alpha: 0.62;
+        --agy-code-alpha: 0.52;
+        --agy-pre-alpha: 0.78;
+        --agy-muted-alpha: 0.46;
+        --agy-shadow-color: rgba(0, 0, 0, 0.34);
       }
 
       #agy-wp-bg-layer {
@@ -85,7 +203,7 @@
         z-index: 0;
         pointer-events: none;
         overflow: hidden;
-        background: #f8fafc;
+        background: var(--agy-bg-fallback);
         opacity: 0;
         transition: opacity 0.35s ease;
       }
@@ -105,7 +223,7 @@
       #agy-wp-veil {
         position: absolute;
         inset: 0;
-        background: rgba(255, 255, 255, var(--agy-veil-alpha));
+        background: rgba(var(--agy-surface-rgb), var(--agy-veil-alpha));
         transition: background 0.18s ease;
       }
 
@@ -123,6 +241,7 @@
       html.agy-wp-active,
       html.agy-wp-active body,
       html.agy-wp-active .theme-light,
+      html.agy-wp-active .theme-dark,
       html.agy-wp-active .agy-shell,
       html.agy-wp-active .agy-inset-shell {
         --background: transparent !important;
@@ -155,8 +274,8 @@
 
       html.agy-wp-active [data-agy-zone="topbar"] button:hover,
       html.agy-wp-active [data-agy-zone="topbar"] [role="menuitem"]:hover {
-        background: rgba(255, 255, 255, 0.36) !important;
-        background-color: rgba(255, 255, 255, 0.36) !important;
+        background: var(--agy-hover-bg) !important;
+        background-color: var(--agy-hover-bg) !important;
         border-radius: 6px !important;
       }
 
@@ -172,11 +291,11 @@
       }
       html.agy-wp-active.agy-wp-sidebar-tinted .agy-inset-shell > .bg-sidebar,
       html.agy-wp-active.agy-wp-sidebar-tinted [data-agy-zone="sidebar"] {
-        background: rgba(255, 255, 255, var(--agy-sidebar-alpha)) !important;
-        background-color: rgba(255, 255, 255, var(--agy-sidebar-alpha)) !important;
+        background: rgba(var(--agy-surface-rgb), var(--agy-sidebar-alpha)) !important;
+        background-color: rgba(var(--agy-surface-rgb), var(--agy-sidebar-alpha)) !important;
         backdrop-filter: blur(var(--agy-blur)) saturate(1.25) !important;
         -webkit-backdrop-filter: blur(var(--agy-blur)) saturate(1.25) !important;
-        border-right: 1px solid rgba(255, 255, 255, 0.35) !important;
+        border-right: 1px solid var(--agy-soft-border) !important;
       }
 
       html.agy-wp-active .bg-sidebar .bg-sidebar,
@@ -200,8 +319,8 @@
       html.agy-wp-active .bg-sidebar a:hover,
       html.agy-wp-active .bg-sidebar button:hover,
       html.agy-wp-active .bg-sidebar .agy-sidebar-row:hover {
-        background: rgba(255, 255, 255, 0.38) !important;
-        background-color: rgba(255, 255, 255, 0.38) !important;
+        background: var(--agy-hover-bg) !important;
+        background-color: var(--agy-hover-bg) !important;
         backdrop-filter: blur(10px) !important;
         -webkit-backdrop-filter: blur(10px) !important;
         border-radius: 10px !important;
@@ -232,18 +351,20 @@
       }
       html.agy-wp-active .surface-composer-card,
       html.agy-wp-active [data-agy-zone="composer"]:not(.surface-composer) {
-        background: rgba(255, 255, 255, var(--agy-input-alpha)) !important;
-        background-color: rgba(255, 255, 255, var(--agy-input-alpha)) !important;
+        background: rgba(var(--agy-surface-rgb), var(--agy-input-alpha)) !important;
+        background-color: rgba(var(--agy-surface-rgb), var(--agy-input-alpha)) !important;
         backdrop-filter: blur(var(--agy-blur)) saturate(1.3) !important;
         -webkit-backdrop-filter: blur(var(--agy-blur)) saturate(1.3) !important;
-        border: 1px solid rgba(255, 255, 255, 0.72) !important;
+        border: 1px solid var(--agy-glass-border) !important;
         border-radius: 18px !important;
-        box-shadow: 0 8px 30px rgba(15, 23, 42, 0.06) !important;
+        box-shadow: 0 8px 30px var(--agy-shadow-color) !important;
       }
 
-      html.agy-wp-active .agy-inset-shell button.agy-button-custom,
-      html.agy-wp-active .agy-inset-shell .agy-button-icon-lg,
-      html.agy-wp-active .agy-aux-tab {
+      /* Avoid stripping native background from primary submit/send buttons inside composer */
+      html.agy-wp-active .agy-inset-shell .agy-aux-tab,
+      html.agy-wp-active .agy-inset-shell [data-agy-zone="topbar"] button.agy-button-custom,
+      html.agy-wp-active .agy-inset-shell [data-agy-zone="topbar"] .agy-button-icon-lg,
+      html.agy-wp-active .agy-inset-shell > header button.agy-button-custom {
         background: transparent !important;
         background-color: transparent !important;
         border-color: transparent !important;
@@ -251,22 +372,22 @@
         backdrop-filter: none !important;
         -webkit-backdrop-filter: none !important;
       }
-      html.agy-wp-active .agy-inset-shell button.agy-button-custom:hover,
-      html.agy-wp-active .agy-inset-shell .agy-button-icon-lg:hover,
-      html.agy-wp-active .agy-aux-tab:hover {
-        background: rgba(255, 255, 255, 0.48) !important;
-        background-color: rgba(255, 255, 255, 0.48) !important;
+      html.agy-wp-active .agy-inset-shell .agy-aux-tab:hover,
+      html.agy-wp-active .agy-inset-shell [data-agy-zone="topbar"] button.agy-button-custom:hover,
+      html.agy-wp-active .agy-inset-shell [data-agy-zone="topbar"] .agy-button-icon-lg:hover {
+        background: var(--agy-hover-bg) !important;
+        background-color: var(--agy-hover-bg) !important;
         backdrop-filter: blur(12px) !important;
         -webkit-backdrop-filter: blur(12px) !important;
       }
 
       html.agy-wp-active .agy-user-bubble {
-        background: rgba(255, 255, 255, 0.56) !important;
-        background-color: rgba(255, 255, 255, 0.56) !important;
+        background: rgba(var(--agy-surface-rgb), var(--agy-bubble-alpha)) !important;
+        background-color: rgba(var(--agy-surface-rgb), var(--agy-bubble-alpha)) !important;
         backdrop-filter: blur(14px) saturate(1.2) !important;
         -webkit-backdrop-filter: blur(14px) saturate(1.2) !important;
-        border: 1px solid rgba(255, 255, 255, 0.68) !important;
-        box-shadow: 0 4px 20px rgba(15, 23, 42, 0.04) !important;
+        border: 1px solid var(--agy-glass-border) !important;
+        box-shadow: 0 4px 20px var(--agy-shadow-color) !important;
       }
 
       html.agy-wp-active [role="dialog"],
@@ -274,12 +395,12 @@
       html.agy-wp-active [role="listbox"],
       html.agy-wp-active [data-radix-popper-content-wrapper] > *,
       html.agy-wp-active .animate-overview-panel {
-        --background: rgba(255, 255, 255, 0.92);
-        background: rgba(255, 255, 255, 0.86) !important;
-        background-color: rgba(255, 255, 255, 0.86) !important;
+        --background: rgba(var(--agy-surface-rgb), var(--agy-content-alpha));
+        background: rgba(var(--agy-surface-rgb), var(--agy-content-alpha)) !important;
+        background-color: rgba(var(--agy-surface-rgb), var(--agy-content-alpha)) !important;
         backdrop-filter: blur(22px) saturate(1.3) !important;
         -webkit-backdrop-filter: blur(22px) saturate(1.3) !important;
-        border: 1px solid rgba(15, 23, 42, 0.08) !important;
+        border: 1px solid var(--agy-dialog-border) !important;
       }
 
       html.agy-wp-active [data-agy-zone="aux-pane"] {
@@ -293,24 +414,24 @@
       }
 
       html.agy-wp-active code:not(pre code) {
-        background: rgba(255, 255, 255, 0.42) !important;
-        border: 1px solid rgba(255, 255, 255, 0.45) !important;
+        background: rgba(var(--agy-surface-rgb), var(--agy-code-alpha)) !important;
+        border: 1px solid var(--agy-soft-border) !important;
         border-radius: 6px !important;
       }
 
       html.agy-wp-active pre {
-        background: rgba(255, 255, 255, 0.78) !important;
+        background: rgba(var(--agy-surface-rgb), min(var(--agy-content-alpha), var(--agy-pre-alpha))) !important;
         backdrop-filter: blur(12px) !important;
         -webkit-backdrop-filter: blur(12px) !important;
-        border: 1px solid rgba(255, 255, 255, 0.72) !important;
+        border: 1px solid var(--agy-glass-border) !important;
         border-radius: 12px !important;
       }
 
       html.agy-wp-active .agy-inset-shell .bg-muted {
-        background: rgba(255, 255, 255, 0.40) !important;
+        background: rgba(var(--agy-surface-rgb), var(--agy-muted-alpha)) !important;
         backdrop-filter: blur(10px) !important;
         -webkit-backdrop-filter: blur(10px) !important;
-        border-color: rgba(255, 255, 255, 0.48) !important;
+        border-color: var(--agy-soft-border) !important;
       }
     `;
   }
@@ -364,6 +485,8 @@
     const slot = layer.querySelector('#agy-wp-media-slot');
     if (!slot) return;
 
+    syncHostThemeClass();
+
     const item = resolveSelectedWallpaper();
     const isActive = Boolean(state.config.enabled && state.config.selectedId && item);
 
@@ -386,7 +509,7 @@
 
     if (currentMediaKey !== nextKey) {
       currentMediaKey = nextKey;
-      const fullUrl = `${SERVER_URL}${effectiveMediaUrl}`;
+      const fullUrl = authAssetUrl(effectiveMediaUrl);
       if (effectiveKind === 'video') {
         const video = document.createElement('video');
         video.className = 'agy-wp-media';
@@ -455,28 +578,19 @@
         if (!state.config.paused && vid.paused) vid.play().catch(() => {});
       }
     }
-    scheduleZoneTagging();
+    scheduleZoneTagging(100);
   }
 
   // ============================================================================
-  // Smart Light-Glass DOM Zone Tagger
+  // Smart Adaptive-Glass DOM Zone Tagger (Light + Dark, Streaming-Safe)
   // ============================================================================
   let zoneTimer = null;
 
-  function parseRgba(bg) {
-    if (!bg || bg === 'transparent') return null;
-    const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/.exec(bg.trim());
-    if (!m) return null;
-    return {
-      r: Number(m[1]),
-      g: Number(m[2]),
-      b: Number(m[3]),
-      a: m[4] === undefined ? 1 : Number(m[4]),
-    };
-  }
-
-  function isLightSolidColor(c) {
+  function isSolidHostSurface(c, isDark) {
     if (!c || c.a < 0.72) return false;
+    if (isDark) {
+      return c.r <= 52 && c.g <= 56 && c.b <= 68;
+    }
     return c.r >= 218 && c.g >= 218 && c.b >= 218;
   }
 
@@ -493,6 +607,7 @@
       return;
     }
 
+    const isDark = syncHostThemeClass();
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
     const root = document.querySelector('#root') || document.body;
@@ -516,7 +631,7 @@
     for (const input of inputs) {
       const ir = input.getBoundingClientRect();
       if (ir.width < 120 || ir.height < 16) continue;
-      if (ir.top < vh * 0.35) continue; // focus on bottom chat composer
+      if (ir.top < vh * 0.35) continue;
 
       let candidate = input.parentElement;
       let best = null;
@@ -536,39 +651,43 @@
         setZone(best, 'composer');
         const innerEls = best.querySelectorAll('div, form');
         for (const inner of innerEls) {
+          if (inner.closest('button')) continue;
           const bg = parseRgba(getComputedStyle(inner).backgroundColor);
-          if (isLightSolidColor(bg)) {
+          if (isSolidHostSurface(bg, isDark)) {
             setZone(inner, 'composer-inner');
           }
         }
       }
     }
 
-    // 2. Scan structural containers incrementally (zero flicker during drag/resize)
+    // 2. Scan structural containers incrementally (skip small leaf elements before getComputedStyle)
     const allEls = root.querySelectorAll('aside, header, main, section, div');
     for (const el of allEls) {
       if (isSkippedSubtree(el)) continue;
       if (nextZones.has(el)) continue;
 
+      const isSidebarRow = el.classList.contains('agy-sidebar-row');
+      const isPotentialMask = el.classList.contains('pointer-events-none');
       const r = el.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) continue;
+
+      if (!isSidebarRow && !isPotentialMask && r.width < 180 && r.height < 24) continue;
 
       const st = getComputedStyle(el);
       if (st.position === 'fixed' && Number(st.zIndex) >= 40) continue;
 
-      // White linear-gradient fade masks above composer
+      // Gradient fade masks above composer (both light & dark)
       if (
         st.pointerEvents === 'none' &&
         st.backgroundImage &&
-        st.backgroundImage.includes('linear-gradient') &&
-        st.backgroundImage.includes('255, 255, 255')
+        st.backgroundImage.includes('linear-gradient')
       ) {
         setZone(el, 'fade-mask');
         continue;
       }
 
       // Active sidebar conversation row with solid highlight
-      if (el.classList.contains('agy-sidebar-row')) {
+      if (isSidebarRow) {
         const bg = parseRgba(st.backgroundColor);
         if (bg && bg.a > 0.2) {
           setZone(el, 'sidebar-active');
@@ -582,7 +701,7 @@
         continue;
       }
 
-      // Left-docked true sidebar (never tag <nav> breadcrumbs or scrollbar rail)
+      // Left-docked true sidebar
       const isTrueSidebar =
         (el.classList.contains('bg-sidebar') || el.tagName === 'ASIDE') &&
         r.left <= 16 &&
@@ -597,7 +716,7 @@
           const ir = inner.getBoundingClientRect();
           if (ir.width > 120 && ir.height > 120) {
             const ibg = parseRgba(getComputedStyle(inner).backgroundColor);
-            if (isLightSolidColor(ibg)) {
+            if (isSolidHostSurface(ibg, isDark)) {
               setZone(inner, 'sidebar-inner');
             }
           }
@@ -613,22 +732,22 @@
         r.height >= vh * 0.45
       ) {
         const bg = parseRgba(st.backgroundColor);
-        if (isLightSolidColor(bg)) {
+        if (isSolidHostSurface(bg, isDark)) {
           setZone(el, 'aux-pane');
           continue;
         }
       }
 
-      // Large opaque light shell blocking the wallpaper (tolerant width threshold for split panes)
+      // Large opaque shell blocking the wallpaper
       if (r.width >= Math.min(220, vw * 0.18) && r.height >= vh * 0.40) {
         const bg = parseRgba(st.backgroundColor);
-        if (isLightSolidColor(bg)) {
+        if (isSolidHostSurface(bg, isDark)) {
           setZone(el, 'shell');
         }
       }
     }
 
-    // Apply incremental diff to DOM so elements never flicker back to opaque white
+    // Apply incremental diff to DOM so elements never flicker
     const existingTagged = document.querySelectorAll('[data-agy-zone]');
     for (const el of existingTagged) {
       if (!nextZones.has(el)) {
@@ -642,10 +761,14 @@
     }
   }
 
-  function scheduleZoneTagging() {
+  function scheduleZoneTagging(delay = 280) {
     if (zoneTimer) clearTimeout(zoneTimer);
-    zoneTimer = setTimeout(tagZones, 120);
+    zoneTimer = setTimeout(tagZones, typeof delay === 'number' ? delay : 280);
   }
+
+  const onWindowLayoutEvent = () => scheduleZoneTagging(120);
+  let onWindowResizePanel = null;
+  let onDocumentKeydown = null;
 
   let observerStarted = false;
   let activeObserver = null;
@@ -654,15 +777,20 @@
     observerStarted = true;
     activeObserver = new MutationObserver((mutations) => {
       for (const m of mutations) {
-        if (m.target && (m.target.id === 'agy-wp-host' || m.target.id === 'agy-wp-bg-layer')) continue;
-        if (m.attributeName === 'data-agy-zone' || m.attributeName === 'class') continue;
-        scheduleZoneTagging();
+        const t = m.target;
+        if (!t || t.id === 'agy-wp-host' || t.id === 'agy-wp-bg-layer') continue;
+        if (m.attributeName === 'data-agy-zone') continue;
+        // Skip streaming text/code mutations inside markdown content to avoid layout thrashing
+        if (t.nodeType === 1 && t.closest && (t.closest('pre, code, p, span, li') || t.closest('#agy-wp-host'))) {
+          continue;
+        }
+        scheduleZoneTagging(280);
         break;
       }
     });
     activeObserver.observe(document.body, { childList: true, subtree: true });
-    window.addEventListener('resize', scheduleZoneTagging, { passive: true });
-    window.addEventListener('pointerup', scheduleZoneTagging, { passive: true });
+    window.addEventListener('resize', onWindowLayoutEvent, { passive: true });
+    window.addEventListener('pointerup', onWindowLayoutEvent, { passive: true });
   }
 
   let scenePollTimer = null;
@@ -685,8 +813,14 @@
       try { activeObserver.disconnect(); } catch {}
       activeObserver = null;
     }
-    window.removeEventListener('resize', scheduleZoneTagging);
-    window.removeEventListener('pointerup', scheduleZoneTagging);
+    window.removeEventListener('resize', onWindowLayoutEvent);
+    window.removeEventListener('pointerup', onWindowLayoutEvent);
+    if (onWindowResizePanel) window.removeEventListener('resize', onWindowResizePanel);
+    if (onDocumentKeydown) document.removeEventListener('keydown', onDocumentKeydown);
+    clearZones();
+    document.documentElement.classList.remove('agy-wp-active', 'agy-wp-sidebar-tinted', 'agy-wp-theme-dark', 'agy-wp-theme-light');
+    const oldBg = document.getElementById('agy-wp-bg-layer');
+    if (oldBg) oldBg.remove();
     const oldStyle = document.getElementById(STYLE_ID);
     if (oldStyle) oldStyle.remove();
     const oldHost = document.getElementById('agy-wp-host');
@@ -708,18 +842,29 @@
     document.documentElement.classList.toggle('agy-wp-sidebar-tinted', Number(cfg.sidebarOpacity ?? 0) > 0.01);
   }
 
+  let lastMissingRefetchId = '';
+
   window.__AGY_WP_APPLY__ = (nextCfg) => {
     const prevHideAdult = Boolean(state.config.hideAdult);
+    const prevScope = state.config.workshopScope || 'current-account';
+    const prevHiddenLen = Array.isArray(state.config.hiddenIds) ? state.config.hiddenIds.length : 0;
     state.config = { ...state.config, ...(nextCfg || {}) };
     const nextHideAdult = Boolean(state.config.hideAdult);
+    const nextScope = state.config.workshopScope || 'current-account';
+    const nextHiddenLen = Array.isArray(state.config.hiddenIds) ? state.config.hiddenIds.length : 0;
+    const selId = state.config.selectedId || '';
     const missingSelected = Boolean(
-      state.config.selectedId && !state.wallpapers.some((w) => w.id === state.config.selectedId)
+      selId &&
+      selId !== lastMissingRefetchId &&
+      !state.wallpapers.some((w) => w.id === selId)
     );
     ensureGlobalStyle();
+    syncHostThemeClass();
     applyCssVars(state.config);
     updateBackgroundMedia();
     syncUiControls();
-    if (prevHideAdult !== nextHideAdult || missingSelected) {
+    if (prevHideAdult !== nextHideAdult || prevScope !== nextScope || prevHiddenLen !== nextHiddenLen || missingSelected) {
+      if (missingSelected) lastMissingRefetchId = selId;
       loadWallpapers(false);
     }
   };
@@ -727,6 +872,7 @@
   let saveDebounce = null;
   async function savePatch(patch, immediate = false) {
     state.config = { ...state.config, ...patch };
+    syncHostThemeClass();
     applyCssVars(state.config);
     updateBackgroundMedia();
     syncUiControls();
@@ -753,14 +899,21 @@
 
   async function loadWallpapers(refresh = false) {
     try {
-      const res = await fetch(`${SERVER_URL}/api/wallpapers${refresh ? '?refresh=1' : ''}`);
+      const res = await fetch(`${SERVER_URL}/api/wallpapers${refresh ? '?refresh=1' : ''}`, {
+        headers: apiHeaders(),
+      });
       if (!res.ok) return;
       const data = await res.json();
       state.wallpapers = Array.isArray(data.items) ? data.items : [];
       state.counts = data.counts || state.counts;
+      state.scanInfo = data.scanInfo || null;
+      if (state.config.selectedId && state.wallpapers.some((w) => w.id === state.config.selectedId)) {
+        lastMissingRefetchId = '';
+      }
       updateBackgroundMedia();
       renderGrid();
       renderMetaLine();
+      renderScopeBar();
       renderTimevarBar();
     } catch {
       // ignore
@@ -769,7 +922,9 @@
 
   async function loadSplash() {
     try {
-      const res = await fetch(`${SERVER_URL}/api/splash`);
+      const res = await fetch(`${SERVER_URL}/api/splash`, {
+        headers: apiHeaders(),
+      });
       if (!res.ok) return;
       state.splash = await res.json();
       renderSplashTab();
@@ -780,7 +935,9 @@
 
   async function pollSceneStatus() {
     try {
-      const res = await fetch(`${SERVER_URL}/api/scene/status`);
+      const res = await fetch(`${SERVER_URL}/api/scene/status`, {
+        headers: apiHeaders(),
+      });
       if (!res.ok) return;
       const prevActive = Boolean(state.sceneStatus.active);
       const data = await res.json();
@@ -1492,9 +1649,226 @@
           accent-color: #3b82f6;
           cursor: pointer;
         }
+
+        .scope-row {
+          display: flex;
+          flex-direction: column;
+          gap: 5px;
+          padding: 6px 8px;
+          border-radius: 9px;
+          background: rgba(248, 250, 252, 0.82);
+          border: 1px solid rgba(15, 23, 42, 0.06);
+          font-size: 11px;
+          color: #475569;
+        }
+        .scope-top {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px;
+        }
+        .pill-group {
+          display: inline-flex;
+          background: rgba(226, 232, 240, 0.72);
+          padding: 2px;
+          border-radius: 7px;
+          gap: 2px;
+        }
+        .pill-btn {
+          border: none;
+          background: transparent;
+          color: #64748b;
+          font-size: 10.5px;
+          padding: 2px 7px;
+          border-radius: 5px;
+          cursor: pointer;
+          transition: background 0.14s ease, color 0.14s ease;
+          white-space: nowrap;
+        }
+        .pill-btn.active {
+          background: #ffffff;
+          color: #0f172a;
+          font-weight: 500;
+          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+        }
+        .scope-meta {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px;
+          font-size: 10.5px;
+          color: #64748b;
+          line-height: 1.4;
+        }
+        .scope-meta-text {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .link-btn {
+          border: none;
+          background: transparent;
+          color: #2563eb;
+          font-size: 10.5px;
+          padding: 0 2px;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .link-btn:hover { text-decoration: underline; }
+        .card-hide {
+          position: absolute;
+          top: 5px;
+          left: 5px;
+          width: 18px;
+          height: 18px;
+          border-radius: 999px;
+          border: none;
+          font-size: 11px;
+          line-height: 1;
+          background: rgba(15, 23, 42, 0.62);
+          color: #ffffff;
+          cursor: pointer;
+          opacity: 0;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          transition: opacity 0.14s ease, background 0.14s ease;
+        }
+        .card:hover .card-hide { opacity: 1; }
+        .card-hide:hover { background: rgba(239, 68, 68, 0.9); }
+        .card.has-rerecord .card-hide { left: 42px; }
+        .slider-head-left {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .slider-head-right {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .sliders-advanced {
+          display: none;
+          grid-template-columns: 1fr 1fr;
+          gap: 8px 14px;
+          padding-top: 6px;
+          border-top: 1px dashed rgba(15, 23, 42, 0.08);
+        }
+        .sliders-advanced.open { display: grid; }
+
+        /* Dark-mode adaptive panel styles */
+        .trigger.dark {
+          background: rgba(18, 24, 38, 0.78);
+          border-color: rgba(255, 255, 255, 0.14);
+          color: #cbd5e1;
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+        }
+        .trigger.dark:hover {
+          background: rgba(28, 36, 54, 0.94);
+          color: #ffffff;
+        }
+        .trigger.dark.active {
+          color: #60a5fa;
+          border-color: rgba(96, 165, 250, 0.45);
+        }
+        .panel.dark {
+          background: rgba(15, 20, 32, 0.90);
+          border-color: rgba(255, 255, 255, 0.12);
+          box-shadow: 0 24px 60px rgba(0, 0, 0, 0.52);
+          color: #e2e8f0;
+        }
+        .panel.dark .head { border-bottom-color: rgba(255, 255, 255, 0.08); }
+        .panel.dark .title { color: #f8fafc; }
+        .panel.dark .meta,
+        .panel.dark .sub-note,
+        .panel.dark .scope-meta,
+        .panel.dark .slider-head,
+        .panel.dark .slider-label { color: #94a3b8; }
+        .panel.dark .icon-btn {
+          background: rgba(30, 41, 59, 0.78);
+          border-color: rgba(255, 255, 255, 0.12);
+          color: #e2e8f0;
+        }
+        .panel.dark .icon-btn:hover {
+          background: rgba(51, 65, 85, 0.92);
+          color: #ffffff;
+        }
+        .panel.dark .tabs,
+        .panel.dark .pill-group,
+        .panel.dark .dur-group {
+          background: rgba(30, 41, 59, 0.85);
+        }
+        .panel.dark .tab,
+        .panel.dark .pill-btn,
+        .panel.dark .dur-btn { color: #94a3b8; }
+        .panel.dark .tab.active,
+        .panel.dark .pill-btn.active,
+        .panel.dark .dur-btn.active {
+          background: rgba(51, 65, 85, 0.95);
+          color: #f8fafc;
+        }
+        .panel.dark .search {
+          background: rgba(30, 41, 59, 0.78);
+          border-color: rgba(255, 255, 255, 0.12);
+          color: #f8fafc;
+        }
+        .panel.dark .search:focus {
+          background: rgba(30, 41, 59, 0.96);
+          border-color: rgba(96, 165, 250, 0.55);
+        }
+        .panel.dark .filter-row,
+        .panel.dark .scope-row,
+        .panel.dark .scene-guide,
+        .panel.dark .splash-card {
+          background: rgba(30, 41, 59, 0.62);
+          border-color: rgba(255, 255, 255, 0.08);
+          color: #cbd5e1;
+        }
+        .panel.dark .scene-action {
+          background: rgba(24, 34, 52, 0.92);
+          border-color: rgba(96, 165, 250, 0.32);
+        }
+        .panel.dark .scene-action-title,
+        .panel.dark .row-between { color: #e2e8f0; }
+        .panel.dark .filter-badge {
+          background: rgba(51, 65, 85, 0.85);
+          color: #cbd5e1;
+        }
+        .panel.dark .card {
+          background: #1e293b;
+          border-color: rgba(255, 255, 255, 0.10);
+        }
+        .panel.dark .card.vanilla {
+          background: linear-gradient(135deg, #1e293b, #0f172a);
+          color: #cbd5e1;
+        }
+        .panel.dark .card-placeholder {
+          background: linear-gradient(135deg, #1e293b, #172554);
+          color: #cbd5e1;
+        }
+        .panel.dark .splash-file-item {
+          background: rgba(30, 41, 59, 0.8);
+          border-color: rgba(255, 255, 255, 0.1);
+          color: #e2e8f0;
+        }
+        .panel.dark .splash-file-item.active {
+          border-color: #60a5fa;
+          color: #93c5fd;
+          background: rgba(30, 58, 138, 0.45);
+        }
+        .panel.dark .footer {
+          border-top-color: rgba(255, 255, 255, 0.08);
+          background: rgba(15, 23, 42, 0.72);
+        }
+        .panel.dark .sliders-advanced {
+          border-top-color: rgba(255, 255, 255, 0.08);
+        }
+        .panel.dark .switch { background: #475569; }
+        .panel.dark .switch.on { background: #3b82f6; }
+        .panel.dark .link-btn { color: #60a5fa; }
       </style>
 
-      <button class="trigger" id="triggerBtn" title="壁纸与浅色外观">
+      <button class="trigger" id="triggerBtn" title="壁纸与玻璃外观">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="4" width="18" height="16" rx="3.5"></rect>
           <circle cx="8.5" cy="9.5" r="1.4"></circle>
@@ -1505,7 +1879,7 @@
       <div class="panel" id="panel">
         <div class="head">
           <div class="title-wrap">
-            <span class="title">壁纸与浅色玻璃</span>
+            <span class="title">壁纸与磨砂玻璃</span>
             <span class="meta" id="metaLine"></span>
           </div>
           <div class="head-actions">
@@ -1528,6 +1902,20 @@
             <button class="icon-btn" id="openCustomBtn" title="打开自定义壁纸目录">目录</button>
             <button class="icon-btn" id="refreshBtn" title="重新扫描壁纸">刷新</button>
           </div>
+          <div class="scope-row" id="scopeRow">
+            <div class="scope-top">
+              <span>创意工坊来源</span>
+              <div class="pill-group" id="scopePills">
+                <button class="pill-btn" data-scope="current-account" type="button" title="仅显示当前登录 Steam 账号订阅的壁纸（含本机常用壁纸自动补回）">当前账号</button>
+                <button class="pill-btn" data-scope="installed" type="button" title="显示本机 Steam 库已安装的全部有效壁纸（仍过滤取消订阅残留与损坏目录）">本机已安装</button>
+                <button class="pill-btn" data-scope="custom-only" type="button" title="只显示 custom-wallpapers 目录里的本地壁纸">仅自定义</button>
+              </div>
+            </div>
+            <div class="scope-meta" id="scopeMeta">
+              <span class="scope-meta-text" id="scopeMetaText">正在读取壁纸库...</span>
+              <button class="link-btn" id="restoreHiddenBtn" type="button" style="display:none;">恢复隐藏</button>
+            </div>
+          </div>
           <div class="filter-row" id="filterRow">
             <div class="filter-left">
               <span>隐藏成人/敏感内容</span>
@@ -1543,12 +1931,22 @@
 
         <div class="footer" id="footerArea">
           <div class="slider-head" id="slidersToggle">
-            <span>浅色玻璃微调</span>
-            <button class="icon-btn" id="resetLookBtn" type="button">恢复默认</button>
+            <div class="slider-head-left">
+              <span>玻璃外观</span>
+              <div class="pill-group" id="themePills" title="切换浅色/深色玻璃适配模式">
+                <button class="pill-btn" data-theme="auto" type="button">自动</button>
+                <button class="pill-btn" data-theme="light" type="button">浅色</button>
+                <button class="pill-btn" data-theme="dark" type="button">深色</button>
+              </div>
+            </div>
+            <div class="slider-head-right">
+              <button class="icon-btn" id="advSlidersBtn" type="button">更多</button>
+              <button class="icon-btn" id="resetLookBtn" type="button">恢复默认</button>
+            </div>
           </div>
           <div class="sliders-grid" id="slidersGrid">
             <div class="slider-item">
-              <div class="slider-label"><span>浅白柔光</span><span id="valVeil">36%</span></div>
+              <div class="slider-label"><span id="lblVeil">柔光遮罩</span><span id="valVeil">36%</span></div>
               <input id="rngVeil" type="range" min="0" max="0.85" step="0.02" />
             </div>
             <div class="slider-item">
@@ -1564,6 +1962,20 @@
               <input id="rngBlur" type="range" min="0" max="28" step="1" />
             </div>
           </div>
+          <div class="sliders-advanced" id="slidersAdvanced">
+            <div class="slider-item">
+              <div class="slider-label"><span>浮层/代码底色</span><span id="valContent">86%</span></div>
+              <input id="rngContent" type="range" min="0.45" max="0.98" step="0.02" />
+            </div>
+            <div class="slider-item">
+              <div class="slider-label"><span>壁纸亮度</span><span id="valBrightness">104%</span></div>
+              <input id="rngBrightness" type="range" min="0.5" max="1.45" step="0.02" />
+            </div>
+            <div class="slider-item">
+              <div class="slider-label"><span>壁纸饱和度</span><span id="valSaturation">105%</span></div>
+              <input id="rngSaturation" type="range" min="0.4" max="1.6" step="0.05" />
+            </div>
+          </div>
         </div>
       </div>
     `;
@@ -1577,6 +1989,10 @@
       closeBtn: shadow.getElementById('closeBtn'),
       tabs: shadow.getElementById('tabs'),
       searchRow: shadow.getElementById('searchRow'),
+      scopeRow: shadow.getElementById('scopeRow'),
+      scopePills: shadow.getElementById('scopePills'),
+      scopeMetaText: shadow.getElementById('scopeMetaText'),
+      restoreHiddenBtn: shadow.getElementById('restoreHiddenBtn'),
       filterRow: shadow.getElementById('filterRow'),
       adultBadge: shadow.getElementById('adultBadge'),
       hideAdultSwitch: shadow.getElementById('hideAdultSwitch'),
@@ -1587,21 +2003,33 @@
       refreshBtn: shadow.getElementById('refreshBtn'),
       bodyArea: shadow.getElementById('bodyArea'),
       footerArea: shadow.getElementById('footerArea'),
+      themePills: shadow.getElementById('themePills'),
+      advSlidersBtn: shadow.getElementById('advSlidersBtn'),
+      slidersAdvanced: shadow.getElementById('slidersAdvanced'),
       resetLookBtn: shadow.getElementById('resetLookBtn'),
+      lblVeil: shadow.getElementById('lblVeil'),
       rngVeil: shadow.getElementById('rngVeil'),
       rngSidebar: shadow.getElementById('rngSidebar'),
       rngInput: shadow.getElementById('rngInput'),
       rngBlur: shadow.getElementById('rngBlur'),
+      rngContent: shadow.getElementById('rngContent'),
+      rngBrightness: shadow.getElementById('rngBrightness'),
+      rngSaturation: shadow.getElementById('rngSaturation'),
       valVeil: shadow.getElementById('valVeil'),
       valSidebar: shadow.getElementById('valSidebar'),
       valInput: shadow.getElementById('valInput'),
       valBlur: shadow.getElementById('valBlur'),
+      valContent: shadow.getElementById('valContent'),
+      valBrightness: shadow.getElementById('valBrightness'),
+      valSaturation: shadow.getElementById('valSaturation'),
     };
 
+    syncHostThemeClass();
     positionTriggerAndPanel();
     bindUiEvents();
     syncUiControls();
     renderMetaLine();
+    renderScopeBar();
     renderGrid();
   }
 
@@ -1696,6 +2124,7 @@
       }
       const isSplash = state.activeTab === 'splash';
       refs.searchRow.style.display = isSplash ? 'none' : 'flex';
+      if (refs.scopeRow) refs.scopeRow.style.display = isSplash ? 'none' : 'flex';
       refs.filterRow.style.display = isSplash ? 'none' : 'flex';
       refs.footerArea.style.display = isSplash ? 'none' : 'flex';
       if (isSplash) {
@@ -1704,6 +2133,41 @@
         renderGrid();
       }
     });
+
+    if (refs.scopePills) {
+      refs.scopePills.addEventListener('click', async (e) => {
+        const btn = e.target.closest('.pill-btn');
+        if (!btn || !btn.dataset.scope) return;
+        const nextScope = btn.dataset.scope;
+        if (nextScope === state.config.workshopScope) return;
+        await savePatch({ workshopScope: nextScope }, true);
+        await loadWallpapers(false);
+      });
+    }
+
+    if (refs.restoreHiddenBtn) {
+      refs.restoreHiddenBtn.addEventListener('click', async () => {
+        await savePatch({ hiddenIds: [] }, true);
+        await loadWallpapers(false);
+      });
+    }
+
+    if (refs.themePills) {
+      refs.themePills.addEventListener('click', (e) => {
+        const btn = e.target.closest('.pill-btn');
+        if (!btn || !btn.dataset.theme) return;
+        savePatch({ themeMode: btn.dataset.theme }, true);
+      });
+    }
+
+    if (refs.advSlidersBtn && refs.slidersAdvanced) {
+      refs.advSlidersBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.advancedSlidersOpen = !state.advancedSlidersOpen;
+        refs.slidersAdvanced.classList.toggle('open', state.advancedSlidersOpen);
+        refs.advSlidersBtn.textContent = state.advancedSlidersOpen ? '收起' : '更多';
+      });
+    }
 
     refs.searchInput.addEventListener('input', () => {
       state.search = refs.searchInput.value.trim().toLowerCase();
@@ -1723,14 +2187,19 @@
     refs.resetLookBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       savePatch({
+        themeMode: DEFAULT_UI.themeMode,
         veilOpacity: DEFAULT_UI.veilOpacity,
         sidebarOpacity: DEFAULT_UI.sidebarOpacity,
         inputOpacity: DEFAULT_UI.inputOpacity,
+        contentOpacity: DEFAULT_UI.contentOpacity,
         blurPx: DEFAULT_UI.blurPx,
+        brightness: DEFAULT_UI.brightness,
+        saturation: DEFAULT_UI.saturation,
       }, true);
     });
 
     const bindSlider = (el, key) => {
+      if (!el) return;
       el.addEventListener('input', () => {
         savePatch({ [key]: Number(el.value) }, false);
       });
@@ -1742,13 +2211,18 @@
     bindSlider(refs.rngSidebar, 'sidebarOpacity');
     bindSlider(refs.rngInput, 'inputOpacity');
     bindSlider(refs.rngBlur, 'blurPx');
+    bindSlider(refs.rngContent, 'contentOpacity');
+    bindSlider(refs.rngBrightness, 'brightness');
+    bindSlider(refs.rngSaturation, 'saturation');
 
-    window.addEventListener('resize', positionTriggerAndPanel, { passive: true });
-    document.addEventListener('keydown', (e) => {
+    onWindowResizePanel = () => positionTriggerAndPanel();
+    onDocumentKeydown = (e) => {
       if (e.key === 'Escape' && state.panelOpen) {
         togglePanel(false);
       }
-    });
+    };
+    window.addEventListener('resize', onWindowResizePanel, { passive: true });
+    document.addEventListener('keydown', onDocumentKeydown);
   }
 
   function togglePanel(force) {
@@ -1756,6 +2230,7 @@
     refs.panel.classList.toggle('open', state.panelOpen);
     refs.triggerBtn.classList.toggle('active', state.panelOpen);
     if (state.panelOpen) {
+      syncHostThemeClass();
       positionTriggerAndPanel();
       loadWallpapers(false);
       if (state.activeTab === 'splash') loadSplash();
@@ -1771,6 +2246,9 @@
       refs.hideAdultSwitch.classList.toggle('on', Boolean(c.hideAdult));
     }
     refs.pauseBtn.textContent = c.paused ? '播放' : '暂停';
+    if (refs.lblVeil) {
+      refs.lblVeil.textContent = state.effectiveTheme === 'dark' ? '暗色柔光' : '浅白柔光';
+    }
     refs.rngVeil.value = String(c.veilOpacity);
     refs.rngSidebar.value = String(c.sidebarOpacity);
     refs.rngInput.value = String(c.inputOpacity);
@@ -1779,6 +2257,31 @@
     refs.valSidebar.textContent = `${Math.round(c.sidebarOpacity * 100)}%`;
     refs.valInput.textContent = `${Math.round(c.inputOpacity * 100)}%`;
     refs.valBlur.textContent = `${Math.round(c.blurPx)}px`;
+    if (refs.rngContent) {
+      refs.rngContent.value = String(c.contentOpacity ?? DEFAULT_UI.contentOpacity);
+      refs.valContent.textContent = `${Math.round((c.contentOpacity ?? DEFAULT_UI.contentOpacity) * 100)}%`;
+    }
+    if (refs.rngBrightness) {
+      refs.rngBrightness.value = String(c.brightness ?? DEFAULT_UI.brightness);
+      refs.valBrightness.textContent = `${Math.round((c.brightness ?? DEFAULT_UI.brightness) * 100)}%`;
+    }
+    if (refs.rngSaturation) {
+      refs.rngSaturation.value = String(c.saturation ?? DEFAULT_UI.saturation);
+      refs.valSaturation.textContent = `${Math.round((c.saturation ?? DEFAULT_UI.saturation) * 100)}%`;
+    }
+
+    if (refs.themePills) {
+      const tm = c.themeMode || 'auto';
+      for (const btn of refs.themePills.querySelectorAll('.pill-btn')) {
+        btn.classList.toggle('active', btn.dataset.theme === tm);
+      }
+    }
+    if (refs.scopePills) {
+      const sc = c.workshopScope || 'current-account';
+      for (const btn of refs.scopePills.querySelectorAll('.pill-btn')) {
+        btn.classList.toggle('active', btn.dataset.scope === sc);
+      }
+    }
 
     // Update active ring in grid
     const cards = refs.bodyArea ? refs.bodyArea.querySelectorAll('.card[data-id]') : [];
@@ -1786,7 +2289,67 @@
       const targetId = card.dataset.applyId || card.dataset.id;
       card.classList.toggle('active', targetId === (c.selectedId || ''));
     }
+    renderScopeBar();
     renderTimevarBar();
+  }
+
+  function renderScopeBar() {
+    if (!refs.scopeMetaText) return;
+    const info = state.scanInfo;
+    const scope = state.config.workshopScope || 'current-account';
+    const hiddenByUser = Number(state.counts.hiddenByUser) || 0;
+
+    if (refs.restoreHiddenBtn) {
+      if (hiddenByUser > 0) {
+        refs.restoreHiddenBtn.style.display = 'inline';
+        refs.restoreHiddenBtn.textContent = `恢复隐藏(${hiddenByUser})`;
+      } else {
+        refs.restoreHiddenBtn.style.display = 'none';
+      }
+    }
+
+    if (scope === 'custom-only') {
+      refs.scopeMetaText.textContent = '当前仅显示 custom-wallpapers/ 目录';
+      refs.scopeMetaText.title = '已关闭 Steam 创意工坊扫描，仅加载本地自定义目录';
+      return;
+    }
+
+    if (!info) {
+      refs.scopeMetaText.textContent = '等待扫描本地壁纸库...';
+      return;
+    }
+
+    const dirs = Array.isArray(info.workshopDirs) ? info.workshopDirs : [];
+    if (dirs.length === 0) {
+      refs.scopeMetaText.textContent = '未检测到 Steam 创意工坊目录（仍可用本地自定义）';
+      refs.scopeMetaText.title = '未在任何盘符检测到 steamapps\\workshop\\content\\431960';
+      return;
+    }
+
+    const parts = [];
+    if (info.effectiveScope === 'current-account' && info.activeSteamAccount) {
+      const label = info.activeSteamAccount.personaName
+        ? `Steam: ${info.activeSteamAccount.personaName}`
+        : `Steam #${info.activeSteamAccount.accountId}`;
+      parts.push(label);
+    } else if (info.fallbackReason === 'no-active-account') {
+      parts.push('未识别登录账号，已回退本机已安装');
+    } else if (info.fallbackReason === 'no-acf') {
+      parts.push('无 Steam 清单，已扫描目录全部');
+    } else if (info.effectiveScope === 'installed') {
+      parts.push(`已扫 ${dirs.length} 个 Steam 库`);
+    }
+
+    const filteredTotal = (info.filteredOtherAccounts || 0) + (info.filteredOrphans || 0);
+    if (filteredTotal > 0) {
+      parts.push(`已过滤 ${filteredTotal} 项他号/残留`);
+    }
+    if (info.recoveredFromWeConfig > 0) {
+      parts.push(`补回常用 ${info.recoveredFromWeConfig}`);
+    }
+
+    refs.scopeMetaText.textContent = parts.join(' · ') || `已扫描 ${dirs.length} 个壁纸目录`;
+    refs.scopeMetaText.title = `扫描路径：\n${dirs.join('\n')}`;
   }
 
   function renderTimevarBar() {
@@ -1970,12 +2533,12 @@
     const grid = document.createElement('div');
     grid.className = 'grid';
 
-    // Always provide a quick "纯白原版" card at the start of "all" when not searching
+    // Always provide a quick vanilla card at the start of "all" when not searching
     if (state.activeTab === 'all' && !state.search) {
       const vanilla = document.createElement('div');
       vanilla.className = `card vanilla${!state.config.selectedId ? ' active' : ''}`;
       vanilla.dataset.id = '';
-      vanilla.textContent = '纯白原版';
+      vanilla.textContent = state.effectiveTheme === 'dark' ? '深色原版' : '纯白原版';
       vanilla.addEventListener('click', () => {
         savePatch({ selectedId: '' }, true);
       });
@@ -1987,9 +2550,10 @@
       const applyId = isScene ? (item.recordedId || '') : item.id;
       const isActive = Boolean(applyId && state.config.selectedId === applyId);
       const isPending = Boolean(isScene && state.pendingSceneId === item.id);
+      const hasRerecord = Boolean(isScene && item.recordedId);
 
       const card = document.createElement('div');
-      card.className = `card${isActive ? ' active' : ''}${isPending ? ' pending-rec' : ''}`;
+      card.className = `card${isActive ? ' active' : ''}${isPending ? ' pending-rec' : ''}${hasRerecord ? ' has-rerecord' : ''}`;
       card.dataset.id = item.id;
       if (applyId) card.dataset.applyId = applyId;
       card.title = item.title;
@@ -1997,7 +2561,7 @@
       if (item.hasThumb && item.thumbUrl) {
         const img = document.createElement('img');
         img.loading = 'lazy';
-        img.src = `${SERVER_URL}${item.thumbUrl}`;
+        img.src = authAssetUrl(item.thumbUrl);
         img.alt = item.title;
         card.appendChild(img);
       } else {
@@ -2038,6 +2602,24 @@
         }
       }
 
+      const hideBtn = document.createElement('button');
+      hideBtn.className = 'card-hide';
+      hideBtn.type = 'button';
+      hideBtn.textContent = '×';
+      hideBtn.title = '隐藏这张壁纸（可随时在上方「恢复隐藏」中找回）';
+      hideBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const prevHidden = Array.isArray(state.config.hiddenIds) ? state.config.hiddenIds : [];
+        const nextHidden = prevHidden.includes(item.id) ? prevHidden : [...prevHidden, item.id];
+        const patch = { hiddenIds: nextHidden };
+        if (state.config.selectedId === item.id) {
+          patch.selectedId = '';
+        }
+        await savePatch(patch, true);
+        await loadWallpapers(false);
+      });
+      card.appendChild(hideBtn);
+
       const cap = document.createElement('div');
       cap.className = 'card-caption';
       cap.textContent = item.title;
@@ -2064,9 +2646,19 @@
       refs.bodyArea.appendChild(frag);
       const empty = document.createElement('div');
       empty.className = 'empty';
-      empty.innerHTML = state.activeTab === 'custom'
-        ? '自定义文件夹暂无壁纸<br/>可在「场景」页录制入库，或点右上「目录」放入 .mp4 / .gif / 图片再点「刷新」。'
-        : '没有找到匹配的壁纸。';
+      const info = state.scanInfo;
+      if (state.activeTab === 'custom') {
+        empty.innerHTML = '自定义文件夹暂无壁纸<br/>可在「场景」页录制入库，或点右上「目录」放入 .mp4 / .gif / 图片再点「刷新」。';
+      } else if (
+        info &&
+        state.config.workshopScope === 'current-account' &&
+        (info.filteredOtherAccounts || 0) > 0 &&
+        !state.search
+      ) {
+        empty.innerHTML = `当前 Steam 账号暂无匹配壁纸（已自动屏蔽 ${info.filteredOtherAccounts} 项其他账号壁纸）<br/>如需查看本机所有已安装壁纸，可点上方「本机已安装」。`;
+      } else {
+        empty.innerHTML = '没有找到匹配的壁纸。';
+      }
       refs.bodyArea.appendChild(empty);
     } else {
       frag.appendChild(grid);
