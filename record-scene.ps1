@@ -10,12 +10,23 @@
   [string]$CleanHud = 'true',
   [string]$RecordTimeSlots = 'auto',
   [string]$Title = '',
-  [string]$StatusFile = ''
+  [string]$StatusFile = '',
+  [string]$TempDir = ''
 )
 
 $ErrorActionPreference = 'Continue'
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
 $logFile = Join-Path $PSScriptRoot 'record-scene.log'
+
+# Cap diagnostic log size at 512 KB so it never grows unbounded
+try {
+  if ((Test-Path -LiteralPath $logFile) -and ((Get-Item -LiteralPath $logFile).Length -gt 524288)) {
+    $tail = Get-Content -LiteralPath $logFile -Tail 200 -Encoding UTF8 -ErrorAction SilentlyContinue
+    if ($tail) {
+      [System.IO.File]::WriteAllLines($logFile, $tail, (New-Object System.Text.UTF8Encoding($false)))
+    }
+  }
+} catch {}
 
 function Write-Diag {
   param([string]$Line)
@@ -460,7 +471,8 @@ function Try-ExtractNativePkgTimeSlots {
     [string]$BundleDir,
     [string]$FfmpegExe,
     [string]$FfprobeExe,
-    [string]$TitleVal
+    [string]$TitleVal,
+    [string]$ParentTempDir = ''
   )
   try {
     $sceneDir = Split-Path -Parent $ProjectJsonPath
@@ -469,7 +481,8 @@ function Try-ExtractNativePkgTimeSlots {
     $pyExe = Find-PythonExe
     if (-not $pyExe) { return $false }
 
-    $tmpExtractDir = Join-Path ([System.IO.Path]::GetTempPath()) ("agy_pkg_ext_" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $baseTmp = if (-not [string]::IsNullOrWhiteSpace($ParentTempDir)) { $ParentTempDir } else { [System.IO.Path]::GetTempPath() }
+    $tmpExtractDir = Join-Path $baseTmp ("agy_pkg_ext_" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Path $tmpExtractDir -Force | Out-Null
     $slotsSpecJson = ($TimePlan.slots | ConvertTo-Json -Compress)
     $pyCode = @'
@@ -544,9 +557,9 @@ with open(pkg_path, 'rb') as f:
             [ffprobe_exe, '-v', 'error', '-select_streams', 'v:0',
              '-show_entries', 'stream=codec_name,pix_fmt',
              '-of', 'default=noprint_wrappers=1', raw_path],
-            capture_output=True, text=True
+            capture_output=True, encoding='utf-8', errors='replace'
         )
-        info = pr.stdout.lower()
+        info = (pr.stdout or '').lower()
         if 'h264' in info and 'yuv420p' in info:
             subprocess.run([ffmpeg_exe, '-y', '-hide_banner', '-loglevel', 'error',
                             '-i', raw_path, '-c:v', 'copy', '-movflags', '+faststart', '-an', final_mp4], check=True)
@@ -634,11 +647,15 @@ function Find-WallpaperEngineExe {
           $lib = $m.Groups[1].Value -replace '\\\\', '\'
           if ($lib -and (Test-Path -LiteralPath $lib)) { $steamRoots.Add($lib) }
         }
+        foreach ($m in [regex]::Matches($vdf, '(?m)^\s*"\d+"\s+"([A-Za-z]:[^"]+)"')) {
+          $lib = $m.Groups[1].Value -replace '\\\\', '\'
+          if ($lib -and (Test-Path -LiteralPath $lib)) { $steamRoots.Add($lib) }
+        }
       }
     }
   } catch {}
 
-  foreach ($fallback in @('C:\Program Files (x86)\Steam', 'C:\Program Files\Steam', 'D:\Steam', 'D:\SteamLibrary', 'E:\Steam', 'E:\SteamLibrary', 'F:\SteamLibrary')) {
+  foreach ($fallback in @('C:\Program Files (x86)\Steam', 'C:\Program Files\Steam', 'D:\Steam', 'D:\SteamLibrary', 'E:\Steam', 'E:\SteamLibrary', 'F:\Steam', 'F:\SteamLibrary', 'G:\Steam', 'G:\SteamLibrary', 'H:\Steam', 'H:\SteamLibrary')) {
     if (Test-Path -LiteralPath $fallback) { $steamRoots.Add($fallback) }
   }
 
@@ -732,7 +749,7 @@ try { [AgySceneWin]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null } ca
 
 $winName = 'AGY_SCENE_REC'
 $weExe = $null
-$tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("agy_scene_rec_" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$tempDir = if (-not [string]::IsNullOrWhiteSpace($TempDir)) { $TempDir } else { Join-Path ([System.IO.Path]::GetTempPath()) ("agy_scene_rec_" + [Guid]::NewGuid().ToString('N').Substring(0, 8)) }
 $rawMp4 = Join-Path $tempDir 'raw.mp4'
 $tmpOutMp4 = Join-Path $tempDir 'loop.mp4'
 $hadWeUiBefore = $false
@@ -774,7 +791,7 @@ try {
     $bundleDirFast = [System.IO.Path]::ChangeExtension($OutputMp4, '.timevar')
     $titleFast = if ($Title) { $Title } elseif ($earlyTimePlan.title) { $earlyTimePlan.title } else { (Split-Path -Leaf (Split-Path -Parent $ProjectJson)) }
     Write-Status -Stage 'encoding' -Progress 30 -Message '检测到内置原版多时段高清视频，正在无损直出全天候时段包...'
-    if (Try-ExtractNativePkgTimeSlots -ProjectJsonPath $ProjectJson -TimePlan $earlyTimePlan -BundleDir $bundleDirFast -FfmpegExe $ffmpeg -FfprobeExe $ffprobe -TitleVal $titleFast) {
+    if (Try-ExtractNativePkgTimeSlots -ProjectJsonPath $ProjectJson -TimePlan $earlyTimePlan -BundleDir $bundleDirFast -FfmpegExe $ffmpeg -FfprobeExe $ffprobe -TitleVal $titleFast -ParentTempDir $tempDir) {
       if (Test-Path -LiteralPath $OutputMp4) { Remove-Item -LiteralPath $OutputMp4 -Force -ErrorAction SilentlyContinue }
       if ($ThumbDest -and (Test-Path -LiteralPath $ThumbDest)) { Remove-Item -LiteralPath $ThumbDest -Force -ErrorAction SilentlyContinue }
       Write-Diag "=== SUCCESS (NATIVE PKG TIMEVAR) === Bundle=$bundleDirFast"
@@ -1045,6 +1062,10 @@ try {
   }
 
   Move-Item -LiteralPath $tmpOutMp4 -Destination $OutputMp4 -Force
+  $staleBundle = [System.IO.Path]::ChangeExtension($OutputMp4, '.timevar')
+  if ($staleBundle -and (Test-Path -LiteralPath $staleBundle)) {
+    Remove-Item -LiteralPath $staleBundle -Recurse -Force -ErrorAction SilentlyContinue
+  }
   Write-Diag "=== SUCCESS === Output=$OutputMp4"
   Write-Status -Stage 'done' -Progress 100 -Message '录制完成，已自动入库并应用！' -OutputFile $OutputMp4
   exit 0

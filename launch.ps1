@@ -56,16 +56,6 @@ function Resolve-AntigravityExe {
   return $null
 }
 
-function Resolve-NodeExe {
-  $nodeCmd = Get-Command 'node.exe' -ErrorAction SilentlyContinue
-  $nodeCandidates = @(
-    $(if ($nodeCmd) { $nodeCmd.Source } else { $null }),
-    $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'nodejs\node.exe' } else { $null }),
-    $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'nodejs\node.exe' } else { $null })
-  )
-  return ($nodeCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1)
-}
-
 function Get-NodeMajorVersion {
   param([string]$NodeExePath)
   try {
@@ -77,6 +67,41 @@ function Get-NodeMajorVersion {
   return [pscustomobject]@{ Raw = ''; Major = 0 }
 }
 
+function Resolve-NodeExe {
+  $candidates = New-Object System.Collections.Generic.List[string]
+  $add = {
+    param([string]$p)
+    if ($p -and (Test-Path -LiteralPath $p) -and (-not $candidates.Contains($p))) {
+      $candidates.Add($p)
+    }
+  }
+
+  $nodeCmd = Get-Command 'node.exe' -ErrorAction SilentlyContinue
+  if ($nodeCmd -and $nodeCmd.Source) { & $add $nodeCmd.Source }
+  if ($env:NVM_SYMLINK) { & $add (Join-Path $env:NVM_SYMLINK 'node.exe') }
+  if ($env:ProgramFiles) { & $add (Join-Path $env:ProgramFiles 'nodejs\node.exe') }
+  if (${env:ProgramFiles(x86)}) { & $add (Join-Path ${env:ProgramFiles(x86)} 'nodejs\node.exe') }
+  if ($env:USERPROFILE) {
+    & $add (Join-Path $env:USERPROFILE 'scoop\shims\node.exe')
+    & $add (Join-Path $env:USERPROFILE '.volta\bin\node.exe')
+  }
+  if ($env:APPDATA) {
+    $nvmRoot = Join-Path $env:APPDATA 'nvm'
+    if (Test-Path -LiteralPath $nvmRoot) {
+      Get-ChildItem -LiteralPath $nvmRoot -Directory -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending |
+        ForEach-Object { & $add (Join-Path $_.FullName 'node.exe') }
+    }
+  }
+
+  if ($candidates.Count -eq 0) { return $null }
+  foreach ($c in $candidates) {
+    $v = Get-NodeMajorVersion -NodeExePath $c
+    if ($v.Major -ge 22) { return $c }
+  }
+  return $candidates[0]
+}
+
 function Test-LocalEndpoint {
   param([string]$Url, [int]$TimeoutSec = 1)
   try {
@@ -84,6 +109,22 @@ function Test-LocalEndpoint {
     return ($resp.StatusCode -eq 200)
   } catch {
     return $false
+  }
+}
+
+function Get-CdpEndpointState {
+  param([int]$Port, [int]$TimeoutSec = 1)
+  try {
+    $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/json/version" -UseBasicParsing -TimeoutSec $TimeoutSec
+    if ($resp.StatusCode -ne 200) { return 'none' }
+    $info = $resp.Content | ConvertFrom-Json
+    $combined = "$($info.Browser) $($info.'User-Agent')"
+    if ($combined -match '(?i)antigravity') { return 'antigravity' }
+    if ($combined -match '(?i)\b(cursor|visual studio code|vscode|slack|discord|obsidian|notion|spotify)\b') { return 'foreign' }
+    if ($combined -match '(?i)\belectron/') { return 'antigravity' }
+    return 'foreign'
+  } catch {
+    return 'none'
   }
 }
 
@@ -117,15 +158,30 @@ if (-not ($antigravityExe -and (Test-Path -LiteralPath $antigravityExe))) {
   exit 0
 }
 
+# Check whether another app (e.g. Chrome/Cursor) is already occupying the configured CDP port
+$cdpState = Get-CdpEndpointState -Port $cdpPort -TimeoutSec 1
+if ($cdpState -eq 'foreign') {
+  $choice = Show-NiceNotice `
+    -Badge '端口冲突提示' `
+    -Title "本地调试端口 $cdpPort 已被其他程序占用" `
+    -Message '检测到其他浏览器或软件正在占用当前调试端口，为防止误注入其他应用，已暂停挂载。' `
+    -Hint '可关闭占用的调试窗口，或打开项目目录编辑 config.json 将 "cdpPort" 改为其他端口（如 9223）后重试。' `
+    -PrimaryText '打开项目文件夹' `
+    -SecondaryText '关闭'
+  if ($choice -eq 'primary') {
+    Start-Process -FilePath 'explorer.exe' -ArgumentList @($root)
+  }
+  exit 0
+}
+
 # Detect already-running vanilla Antigravity (running without local CDP port)
 $isAgRunning = [bool](Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)
 if ($isAgRunning) {
-  $cdpAlive = Test-LocalEndpoint -Url "http://127.0.0.1:$cdpPort/json/list" -TimeoutSec 1
-  if (-not $cdpAlive) {
+  if ($cdpState -ne 'antigravity') {
     $choice = Show-NiceNotice `
       -Badge '首次启用提示' `
       -Title '检测到原版 Antigravity 正在运行' `
-      -Message '当前打开的 Antigravity 未挂载本地壁纸通信端口，无法直接注入动态壁纸与毛玻璃界面。' `
+      -Message '当前打开的 Antigravity 未挂载本地壁纸通信端口，无法直接注入动态壁纸与磨砂玻璃界面。' `
       -Hint '点击「一键重启并启用壁纸」即可优雅关闭当前窗口并立即以壁纸模式重新打开（请确认没有未保存的工作）。' `
       -PrimaryText '一键重启并启用壁纸' `
       -SecondaryText '暂不重启'

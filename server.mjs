@@ -6,6 +6,22 @@ import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
+import {
+  isAntigravityCdpVersion,
+  isAuthorizedRequest,
+  isInsideDir,
+  isMainAntigravityPage,
+} from './lib/security.mjs';
+import {
+  extractLibraryPathsFromVdf,
+  parseLoginUsersMostRecentAccount,
+} from './lib/steam-vdf.mjs';
+import {
+  dirExists,
+  fileExists,
+  readJsonBomSafe,
+  scanWallpapersFromDisk,
+} from './lib/wallpaper-scanner.mjs';
 
 if (typeof globalThis.WebSocket !== 'function') {
   console.error('antigravity-wallpaper requires Node.js 22+ (native WebSocket support).');
@@ -13,6 +29,7 @@ if (typeof globalThis.WebSocket !== 'function') {
 }
 
 const API_TOKEN = crypto.randomBytes(24).toString('hex');
+const INJECT_VERSION = 10;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -25,17 +42,89 @@ const SPLASH_DIR = path.join(__dirname, 'splash');
 const SPLASH_PS1 = path.join(__dirname, 'splash.ps1');
 const RECORD_SCENE_PS1 = path.join(__dirname, 'record-scene.ps1');
 const LOG_PATH = path.join(__dirname, 'server.log');
-const NSFW_TITLE_RE = /\b(r-?18|18\+|nsfw|hentai|ecchi|nude|naked|porn|xxx|erotic|lewd|uncensored)\b|成人|里番|色情|露点|无修|禁漫|绅士福利/i;
+const MAX_LOG_BYTES = 512 * 1024;
+let logWriteCount = 0;
+
+async function trimLogIfOversized(logFilePath) {
+  try {
+    const st = await fsp.stat(logFilePath);
+    if (st.size <= MAX_LOG_BYTES) return;
+    const raw = await fsp.readFile(logFilePath, 'utf8');
+    const kept = raw.slice(-Math.floor(MAX_LOG_BYTES / 2));
+    const nlIdx = kept.indexOf('\n');
+    const clean = nlIdx >= 0 ? kept.slice(nlIdx + 1) : kept;
+    await fsp.writeFile(logFilePath, clean, 'utf8');
+  } catch {
+    // ignore log rotation errors
+  }
+}
 
 function logError(msg) {
   const line = `[${new Date().toISOString()}] ${msg}\n`;
-  fsp.appendFile(LOG_PATH, line, 'utf8').catch(() => {});
+  logWriteCount++;
+  fsp.appendFile(LOG_PATH, line, 'utf8')
+    .then(() => {
+      if (logWriteCount % 50 === 0) {
+        trimLogIfOversized(LOG_PATH).catch(() => {});
+      }
+    })
+    .catch(() => {});
+}
+
+function removePathWithRetry(targetPath, isDir = false, attempt = 0) {
+  if (!targetPath) return;
+  const op = isDir
+    ? fsp.rm(targetPath, { recursive: true, force: true })
+    : fsp.unlink(targetPath);
+  op.catch(() => {
+    if (attempt < 2) {
+      const delay = attempt === 0 ? 450 : 1400;
+      setTimeout(() => removePathWithRetry(targetPath, isDir, attempt + 1), delay).unref();
+    }
+  });
+}
+
+async function cleanupOrphanTempFiles() {
+  // 1. Clean abandoned scene recording / pkg extraction temp artifacts in OS tmpdir
+  try {
+    const tmpRoot = os.tmpdir();
+    const entries = await fsp.readdir(tmpRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      const name = entry.name;
+      const isSceneTempDir = entry.isDirectory() && (name.startsWith('agy_scene_rec_') || name.startsWith('agy_pkg_ext_'));
+      const isSceneStatus = entry.isFile() && name.startsWith('agy_scene_status_') && (name.endsWith('.json') || name.endsWith('.json.tmp'));
+      if (!isSceneTempDir && !isSceneStatus) continue;
+      const full = path.join(tmpRoot, name);
+      if (isSceneTempDir) {
+        await fsp.rm(full, { recursive: true, force: true }).catch(() => {});
+      } else {
+        await fsp.unlink(full).catch(() => {});
+      }
+    }
+  } catch {
+    // ignore tmpdir scan errors
+  }
+
+  // 2. Clean any stray atomic config temp files left after an abrupt crash
+  try {
+    const rootEntries = await fsp.readdir(__dirname, { withFileTypes: true });
+    for (const entry of rootEntries) {
+      if (entry.isFile() && /^config\.json\.\d+\.\d+\.tmp$/i.test(entry.name)) {
+        await fsp.unlink(path.join(__dirname, entry.name)).catch(() => {});
+      }
+    }
+  } catch {
+    // ignore
+  }
 }
 
 const DEFAULT_CONFIG = {
   enabled: true,
   paused: false,
   hideAdult: true,
+  themeMode: 'auto',
+  workshopScope: 'current-account',
+  hiddenIds: [],
   selectedId: '',
   timeSlotOverride: 'auto',
   veilOpacity: 0.36,
@@ -62,6 +151,9 @@ const ALLOWED_CONFIG_KEYS = new Set([
   'enabled',
   'paused',
   'hideAdult',
+  'themeMode',
+  'workshopScope',
+  'hiddenIds',
   'selectedId',
   'timeSlotOverride',
   'veilOpacity',
@@ -80,10 +172,7 @@ const ALLOWED_CONFIG_KEYS = new Set([
   'physicalBounds',
 ]);
 
-const MEDIA_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.gif', '.png', '.jpg', '.jpeg', '.webp']);
-const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v']);
 const SPLASH_VIDEO_EXTS = new Set(['.mp4', '.wmv', '.mov']);
-const PREVIEW_CANDIDATES = ['preview.jpg', 'preview.jpeg', 'preview.png', 'preview.gif', 'preview.webp'];
 
 const MIME_MAP = {
   '.mp4': 'video/mp4',
@@ -124,18 +213,12 @@ function clamp(val, min, max, fallback) {
   return Math.min(max, Math.max(min, n));
 }
 
-async function readJsonBomSafe(filePath) {
-  const raw = await fsp.readFile(filePath, 'utf8');
-  const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-  return JSON.parse(clean);
-}
-
 async function loadConfig() {
   try {
     const parsed = await readJsonBomSafe(CONFIG_PATH);
     return sanitizeConfig({ ...DEFAULT_CONFIG, ...parsed });
   } catch {
-    return { ...DEFAULT_CONFIG };
+    return sanitizeConfig({ ...DEFAULT_CONFIG });
   }
 }
 
@@ -144,6 +227,21 @@ function sanitizeConfig(cfg) {
   out.enabled = Boolean(out.enabled);
   out.paused = Boolean(out.paused);
   out.hideAdult = out.hideAdult === undefined ? true : Boolean(out.hideAdult);
+  const validThemeModes = new Set(['auto', 'light', 'dark']);
+  out.themeMode = validThemeModes.has(out.themeMode) ? out.themeMode : 'auto';
+  const validScopes = new Set(['current-account', 'installed', 'all-disk', 'custom-only']);
+  out.workshopScope = validScopes.has(out.workshopScope) ? out.workshopScope : 'current-account';
+  if (Array.isArray(out.hiddenIds)) {
+    const uniq = new Set();
+    for (const id of out.hiddenIds) {
+      if (typeof id === 'string' && id.trim() && uniq.size < 500) {
+        uniq.add(id.trim());
+      }
+    }
+    out.hiddenIds = [...uniq];
+  } else {
+    out.hiddenIds = [];
+  }
   out.selectedId = typeof out.selectedId === 'string' ? out.selectedId : '';
   const validOverrides = new Set(['auto', 'morning', 'day', 'dusk', 'night']);
   out.timeSlotOverride = validOverrides.has(out.timeSlotOverride) ? out.timeSlotOverride : 'auto';
@@ -193,71 +291,86 @@ function sanitizeConfig(cfg) {
 }
 
 let config = await loadConfig();
+let configWriteChain = Promise.resolve();
 
-async function saveConfig(nextConfig) {
-  config = sanitizeConfig(nextConfig);
-  await fsp.writeFile(CONFIG_PATH, JSON.stringify(config, null, 2) + '\n', 'utf8');
-  return config;
+function saveConfig(nextConfig) {
+  const sanitized = sanitizeConfig(nextConfig);
+  config = sanitized;
+  const serialized = JSON.stringify(sanitized, null, 2) + '\n';
+  const task = configWriteChain.then(async () => {
+    const tmpPath = `${CONFIG_PATH}.${process.pid}.${Date.now()}.tmp`;
+    await fsp.writeFile(tmpPath, serialized, 'utf8');
+    try {
+      await fsp.rename(tmpPath, CONFIG_PATH);
+    } catch {
+      await fsp.writeFile(CONFIG_PATH, serialized, 'utf8');
+      await fsp.unlink(tmpPath).catch(() => {});
+    }
+    return sanitized;
+  });
+  configWriteChain = task.catch(() => {});
+  return task;
 }
 
 // In-memory whitelisted media registry (prevents arbitrary path access)
 let wallpaperList = [];
 let wallpaperMap = new Map();
-
-function isInsideDir(targetPath, rootDir) {
-  const resolvedRoot = path.resolve(rootDir);
-  const resolvedTarget = path.resolve(targetPath);
-  return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(resolvedRoot + path.sep);
-}
-
-async function fileExists(p) {
-  try {
-    const st = await fsp.stat(p);
-    return st.isFile();
-  } catch {
-    return false;
-  }
-}
-
-async function dirExists(p) {
-  try {
-    const st = await fsp.stat(p);
-    return st.isDirectory();
-  } catch {
-    return false;
-  }
-}
+let lastScanInfo = {
+  workshopDirs: [],
+  requestedScope: config.workshopScope,
+  effectiveScope: config.workshopScope,
+  fallbackReason: '',
+  activeSteamAccount: null,
+  filteredOtherAccounts: 0,
+  filteredOrphans: 0,
+  filteredBroken: 0,
+  recoveredFromWeConfig: 0,
+  acfFoundCount: 0,
+};
 
 let cachedSteamEnv = null;
 
-function querySteamRegistryPath() {
+function queryRegistryValue(keyPath, valueName) {
   return new Promise((resolve) => {
     execFile(
       'reg',
-      ['query', 'HKCU\\Software\\Valve\\Steam', '/v', 'SteamPath'],
+      ['query', keyPath, '/v', valueName],
       { windowsHide: true, timeout: 3000 },
       (err, stdout) => {
         if (err || !stdout) return resolve('');
-        const match = /SteamPath\s+REG_\w+\s+(.+)/i.exec(stdout);
-        resolve(match ? match[1].trim().replace(/\//g, '\\') : '');
+        const re = new RegExp(`${valueName}\\s+REG_\\w+\\s+(.+)`, 'i');
+        const match = re.exec(stdout);
+        resolve(match ? match[1].trim() : '');
       }
     );
   });
+}
+
+async function querySteamActiveAccountId() {
+  const raw = await queryRegistryValue('HKCU\\Software\\Valve\\Steam\\ActiveProcess', 'ActiveUser');
+  if (!raw) return '';
+  let parsed = 0;
+  if (/^0x[0-9a-f]+$/i.test(raw)) {
+    parsed = parseInt(raw, 16);
+  } else if (/^\d+$/.test(raw)) {
+    parsed = parseInt(raw, 10);
+  }
+  return Number.isSafeInteger(parsed) && parsed > 0 ? String(parsed) : '';
 }
 
 async function detectSteamEnv(forceRefresh = false) {
   if (cachedSteamEnv && !forceRefresh) return cachedSteamEnv;
 
   const steamRoots = [];
-  const regSteam = await querySteamRegistryPath();
+  const rawSteamPath = await queryRegistryValue('HKCU\\Software\\Valve\\Steam', 'SteamPath');
+  const regSteam = rawSteamPath ? rawSteamPath.replace(/\//g, '\\') : '';
   if (regSteam) {
     steamRoots.push(regSteam);
     const vdfPath = path.join(regSteam, 'steamapps', 'libraryfolders.vdf');
     try {
       const vdf = await fsp.readFile(vdfPath, 'utf8');
-      for (const m of vdf.matchAll(/"path"\s+"([^"]+)"/g)) {
-        const lib = m[1].replace(/\\\\/g, '\\').trim();
-        if (lib) steamRoots.push(lib);
+      for (const lib of extractLibraryPathsFromVdf(vdf)) {
+        steamRoots.push(lib);
       }
     } catch {
       // ignore unreadable libraryfolders.vdf
@@ -271,14 +384,21 @@ async function detectSteamEnv(forceRefresh = false) {
     'D:\\SteamLibrary',
     'E:\\Steam',
     'E:\\SteamLibrary',
+    'F:\\Steam',
     'F:\\SteamLibrary',
+    'G:\\Steam',
+    'G:\\SteamLibrary',
+    'H:\\Steam',
+    'H:\\SteamLibrary',
   ]) {
     steamRoots.push(fb);
   }
 
   const seen = new Set();
-  let workshopDir = '';
+  const workshopDirs = [];
   let wallpaperEngineExe = '';
+  let wallpaperEngineConfigPath = '';
+  let primarySteamRoot = regSteam || '';
 
   for (const root of steamRoots) {
     const norm = root.replace(/[\\/]+$/, '');
@@ -286,311 +406,118 @@ async function detectSteamEnv(forceRefresh = false) {
     if (!norm || seen.has(key)) continue;
     seen.add(key);
 
-    if (!workshopDir) {
-      const ws = path.join(norm, 'steamapps', 'workshop', 'content', '431960');
-      if (await dirExists(ws)) workshopDir = ws;
+    if (!primarySteamRoot && (await fileExists(path.join(norm, 'config', 'loginusers.vdf')))) {
+      primarySteamRoot = norm;
     }
+
+    const ws = path.join(norm, 'steamapps', 'workshop', 'content', '431960');
+    if (await dirExists(ws)) {
+      workshopDirs.push(ws);
+    }
+
     if (!wallpaperEngineExe) {
       for (const exeName of ['wallpaper64.exe', 'wallpaper32.exe']) {
         const exe = path.join(norm, 'steamapps', 'common', 'wallpaper_engine', exeName);
         if (await fileExists(exe)) {
           wallpaperEngineExe = exe;
+          const cfgCandidate = path.join(path.dirname(exe), 'config.json');
+          if (await fileExists(cfgCandidate)) {
+            wallpaperEngineConfigPath = cfgCandidate;
+          }
           break;
         }
       }
     }
-    if (workshopDir && wallpaperEngineExe) break;
   }
 
-  cachedSteamEnv = { workshopDir, wallpaperEngineExe };
+  // Detect currently logged-in (or most recent) Steam account ID for per-account Workshop filtering
+  let activeSteamAccount = null;
+  const activeRegAccountId = await querySteamActiveAccountId();
+  let loginUsersAccount = null;
+  if (primarySteamRoot) {
+    try {
+      const loginVdf = await fsp.readFile(path.join(primarySteamRoot, 'config', 'loginusers.vdf'), 'utf8');
+      loginUsersAccount = parseLoginUsersMostRecentAccount(loginVdf);
+    } catch {
+      // ignore missing loginusers.vdf
+    }
+  }
+  if (activeRegAccountId) {
+    const personaName =
+      loginUsersAccount && loginUsersAccount.accountId === activeRegAccountId
+        ? loginUsersAccount.personaName
+        : '';
+    activeSteamAccount = { accountId: activeRegAccountId, personaName, source: 'registry' };
+  } else if (loginUsersAccount) {
+    activeSteamAccount = {
+      accountId: loginUsersAccount.accountId,
+      personaName: loginUsersAccount.personaName,
+      source: 'loginusers',
+    };
+  }
+
+  cachedSteamEnv = {
+    steamPath: primarySteamRoot,
+    workshopDir: workshopDirs[0] || '',
+    workshopDirs,
+    wallpaperEngineExe,
+    wallpaperEngineConfigPath,
+    activeSteamAccount,
+  };
   return cachedSteamEnv;
 }
 
-function detectSceneTimeSlots(meta) {
-  const props = meta && meta.general && meta.general.properties;
-  if (!props || typeof props !== 'object') return 0;
-  for (const [k, v] of Object.entries(props)) {
-    if (!v || typeof v !== 'object' || v.type !== 'combo' || !Array.isArray(v.options)) continue;
-    const cleanText = String(v.text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!/(时间段选择|时间变化|time\s*of\s*day|time\s*period|day.?night)/i.test(`${k} ${cleanText}`)) continue;
-    const keys = new Set();
-    for (const opt of v.options) {
-      const lbl = String(opt && opt.label ? opt.label : '').replace(/<[^>]+>/g, ' ').trim();
-      if (/(渐变|gradient|automatic|自动|auto)/i.test(lbl)) continue;
-      if (/(清晨|早晨|黎明|morning|dawn)/i.test(lbl)) keys.add('morning');
-      else if (/(白天|正午|日间|\bday\b|daytime)/i.test(lbl)) keys.add('day');
-      else if (/(黄昏|傍晚|日落|夕阳|dusk|sunset|evening)/i.test(lbl)) keys.add('dusk');
-      else if (/(夜晚|夜间|深夜|黑夜|\bnight\b)/i.test(lbl) && !/lights\s*on/i.test(lbl)) keys.add('night');
-    }
-    if (keys.size >= 2) return keys.size;
-  }
-  return 0;
-}
-
-async function findPreviewFile(folderPath, declaredPreview) {
-  if (declaredPreview && typeof declaredPreview === 'string') {
-    const candidate = path.resolve(folderPath, declaredPreview);
-    if (isInsideDir(candidate, folderPath) && (await fileExists(candidate))) {
-      return candidate;
-    }
-  }
-  for (const name of PREVIEW_CANDIDATES) {
-    const candidate = path.join(folderPath, name);
-    if (await fileExists(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
-async function findCustomThumb(baseName) {
-  for (const ext of ['.jpg', '.jpeg', '.png', '.webp']) {
-    const candidate = path.join(CUSTOM_THUMBS_DIR, baseName + ext);
-    if (await fileExists(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
-function classifyAdult(meta, title) {
-  const rating = typeof meta.contentrating === 'string' ? meta.contentrating.trim().toLowerCase() : '';
-  const tags = Array.isArray(meta.tags) ? meta.tags.join(' ') : '';
-  if (rating === 'mature' || rating === 'questionable') {
-    return { rating, isAdult: true };
-  }
-  if (NSFW_TITLE_RE.test(`${title} ${tags}`)) {
-    return { rating: rating || 'filtered', isAdult: true };
-  }
-  return { rating, isAdult: false };
-}
-
 async function scanWallpapers() {
-  const items = [];
-  const nextMap = new Map();
-  const recordedScenes = new Map();
-
-  // 1. Scan custom-wallpapers/ first (both files and *.timevar multi-slot bundles)
-  try {
-    await fsp.mkdir(CUSTOM_DIR, { recursive: true });
-    const entries = await fsp.readdir(CUSTOM_DIR, { withFileTypes: true });
-    // Scan .timevar bundles first so they take precedence over single-clip files for recordedScenes
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !entry.name.endsWith('.timevar')) continue;
-      const bundlePath = path.join(CUSTOM_DIR, entry.name);
-      const manifestPath = path.join(bundlePath, 'manifest.json');
-      let mf;
-      try {
-        mf = await readJsonBomSafe(manifestPath);
-      } catch {
-        continue;
-      }
-      if (!mf || !Array.isArray(mf.slots) || mf.slots.length === 0) continue;
-      const id = 'timevar:' + Buffer.from(entry.name, 'utf8').toString('base64url');
-      const validSlots = [];
-      for (const s of mf.slots) {
-        if (!s || !s.file) continue;
-        const fp = path.resolve(bundlePath, s.file);
-        if (!isInsideDir(fp, bundlePath) || !(await fileExists(fp))) continue;
-        const tp = s.thumb ? path.resolve(bundlePath, s.thumb) : null;
-        const hasT = Boolean(tp && isInsideDir(tp, bundlePath) && (await fileExists(tp)));
-        validSlots.push({
-          key: String(s.key || 'slot'),
-          label: String(s.label || s.key || '时段'),
-          startHour: Number.isFinite(Number(s.startHour)) ? Number(s.startHour) : 0,
-          file: s.file,
-          mediaUrl: `/timevar/${encodeURIComponent(id)}/${encodeURIComponent(s.file)}`,
-          thumbUrl: hasT ? `/timevar/${encodeURIComponent(id)}/${encodeURIComponent(s.thumb)}` : null,
-          thumbPath: hasT ? tp : null,
-        });
-      }
-      if (validSlots.length === 0) continue;
-      validSlots.sort((a, b) => a.startHour - b.startHour);
-      const prefSlot = validSlots.find((s) => s.key === 'day' && s.thumbPath) || validSlots.find((s) => s.thumbPath) || validSlots[0];
-      const wid = mf.workshopId ? String(mf.workshopId) : null;
-      if (wid) recordedScenes.set(wid, id);
-      const baseTitle = (typeof mf.title === 'string' && mf.title.trim()) ? mf.title.trim() : entry.name.replace(/\.timevar$/i, '');
-      const item = {
-        id,
-        source: 'custom',
-        kind: 'timevar',
-        title: `${baseTitle}（全天候 ${validSlots.length} 时段）`,
-        fileName: entry.name,
-        ext: '.timevar',
-        rating: 'everyone',
-        isAdult: false,
-        hasThumb: Boolean(prefSlot && prefSlot.thumbUrl),
-        thumbUrl: prefSlot ? prefSlot.thumbUrl : null,
-        mediaUrl: validSlots[0].mediaUrl,
-        filePath: bundlePath,
-        dir: bundlePath,
-        previewPath: prefSlot ? prefSlot.thumbPath : null,
-        workshopId: wid,
-        slots: validSlots.map(({ thumbPath, ...pub }) => pub),
-      };
-      items.push(item);
-      nextMap.set(id, item);
-    }
-
-    for (const entry of entries) {
-      if (!entry.isFile()) continue;
-      const ext = path.extname(entry.name).toLowerCase();
-      if (!MEDIA_EXTS.has(ext)) continue;
-      const fullPath = path.join(CUSTOM_DIR, entry.name);
-      const baseName = path.basename(entry.name, ext);
-      const id = 'custom:' + Buffer.from(entry.name, 'utf8').toString('base64url');
-      const kind = VIDEO_EXTS.has(ext) ? 'video' : 'image';
-      const customThumb = kind === 'image' ? fullPath : await findCustomThumb(baseName);
-      const sceneMatch = /^Scene_(\d+)_(.+)$/i.exec(baseName);
-      if (sceneMatch && !recordedScenes.has(sceneMatch[1])) {
-        recordedScenes.set(sceneMatch[1], id);
-      }
-      const displayTitle = sceneMatch ? `${sceneMatch[2]}（场景已录）` : baseName;
-      const item = {
-        id,
-        source: 'custom',
-        kind,
-        title: displayTitle,
-        fileName: entry.name,
-        ext,
-        rating: 'everyone',
-        isAdult: false,
-        hasThumb: Boolean(customThumb),
-        thumbUrl: customThumb ? `/thumb/${encodeURIComponent(id)}` : null,
-        mediaUrl: `/media/${encodeURIComponent(id)}`,
-        filePath: fullPath,
-        dir: CUSTOM_DIR,
-        previewPath: customThumb,
-        workshopId: sceneMatch ? sceneMatch[1] : null,
-      };
-      items.push(item);
-      nextMap.set(id, item);
-    }
-  } catch {
-    // ignore custom folder errors
-  }
-
-  // 2. Scan Steam Workshop Wallpaper Engine folder (only local downloads, no defaultprojects)
-  let effectiveWorkshopDir = '';
-  if (config.workshopDir && await dirExists(config.workshopDir)) {
-    effectiveWorkshopDir = config.workshopDir;
+  const steamEnv = await detectSteamEnv(true);
+  let targetWorkshopDirs = [];
+  if (config.workshopDir && (await dirExists(config.workshopDir))) {
+    targetWorkshopDirs = [config.workshopDir];
   } else {
-    const steamEnv = await detectSteamEnv(true);
-    effectiveWorkshopDir = steamEnv.workshopDir || '';
+    targetWorkshopDirs = steamEnv.workshopDirs || [];
   }
 
-  if (effectiveWorkshopDir) {
-    try {
-      const entries = await fsp.readdir(effectiveWorkshopDir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        const folderPath = path.join(effectiveWorkshopDir, entry.name);
-        const pjPath = path.join(folderPath, 'project.json');
-        let meta;
-        try {
-          meta = await readJsonBomSafe(pjPath);
-        } catch {
-          continue;
-        }
-        const type = typeof meta.type === 'string' ? meta.type.toLowerCase() : 'unknown';
-        if (type !== 'video' && type !== 'web' && type !== 'scene') {
-          continue;
-        }
-
-        const title = (typeof meta.title === 'string' && meta.title.trim()) ? meta.title.trim() : entry.name;
-        const { rating, isAdult } = classifyAdult(meta, title);
-        const previewPath = await findPreviewFile(folderPath, meta.preview);
-        const id = `we:${entry.name}`;
-
-        if (type === 'scene') {
-          const timeSlotCount = detectSceneTimeSlots(meta);
-          const item = {
-            id,
-            workshopId: entry.name,
-            source: 'workshop',
-            kind: 'scene',
-            title,
-            fileName: 'project.json',
-            ext: '.json',
-            rating,
-            isAdult,
-            hasThumb: Boolean(previewPath),
-            thumbUrl: previewPath ? `/thumb/${encodeURIComponent(id)}` : null,
-            mediaUrl: null,
-            filePath: pjPath,
-            projectJsonPath: pjPath,
-            dir: folderPath,
-            previewPath,
-            recordedId: recordedScenes.get(entry.name) || null,
-            hasTimeSlots: timeSlotCount >= 2,
-            timeSlotCount,
-          };
-          items.push(item);
-          nextMap.set(id, item);
-          continue;
-        }
-
-        if (!meta.file || typeof meta.file !== 'string') continue;
-
-        const targetFile = path.resolve(folderPath, meta.file);
-        if (!isInsideDir(targetFile, folderPath) || !(await fileExists(targetFile))) {
-          continue;
-        }
-
-        const ext = path.extname(targetFile).toLowerCase();
-        if (type === 'video' && !VIDEO_EXTS.has(ext) && ext !== '.gif') {
-          continue;
-        }
-
-        const item = {
-          id,
-          workshopId: entry.name,
-          source: 'workshop',
-          kind: type,
-          title,
-          fileName: path.basename(targetFile),
-          ext,
-          rating,
-          isAdult,
-          hasThumb: Boolean(previewPath),
-          thumbUrl: previewPath ? `/thumb/${encodeURIComponent(id)}` : null,
-          mediaUrl: type === 'web'
-            ? `/web/${encodeURIComponent(id)}/`
-            : `/media/${encodeURIComponent(id)}`,
-          filePath: targetFile,
-          dir: folderPath,
-          previewPath,
-        };
-        items.push(item);
-        nextMap.set(id, item);
-      }
-    } catch {
-      // ignore missing workshop folder
-    }
+  let winUsername = '';
+  try {
+    winUsername = os.userInfo().username || '';
+  } catch {
+    winUsername = process.env.USERNAME || '';
   }
 
-  // Sort: custom first (by title), then workshop (by title)
-  items.sort((a, b) => {
-    if (a.source !== b.source) return a.source === 'custom' ? -1 : 1;
-    return a.title.localeCompare(b.title, 'zh-CN');
+  const result = await scanWallpapersFromDisk({
+    customDir: CUSTOM_DIR,
+    customThumbsDir: CUSTOM_THUMBS_DIR,
+    workshopDirs: targetWorkshopDirs,
+    workshopScope: config.workshopScope || 'current-account',
+    activeSteamAccount: steamEnv.activeSteamAccount,
+    wallpaperEngineConfigPath: steamEnv.wallpaperEngineConfigPath,
+    winUsername,
   });
 
-  wallpaperList = items;
-  wallpaperMap = nextMap;
+  wallpaperList = result.items;
+  wallpaperMap = result.map;
+  lastScanInfo = result.scanInfo;
   return getWallpapersResponse();
 }
 
 function getWallpapersResponse() {
   const hideAdult = Boolean(config.hideAdult);
+  const hiddenSet = new Set(Array.isArray(config.hiddenIds) ? config.hiddenIds : []);
   let videoCount = 0;
   let webCount = 0;
   let customCount = 0;
   let sceneCount = 0;
   let hiddenAdultPlayable = 0;
   let hiddenAdultScene = 0;
+  let hiddenByUser = 0;
 
   const visibleItems = [];
+  const hiddenItems = [];
   for (const item of wallpaperList) {
+    if (hiddenSet.has(item.id)) {
+      hiddenByUser++;
+      hiddenItems.push(toPublicItem(item));
+      continue;
+    }
     if (hideAdult && item.isAdult) {
       if (item.kind === 'scene') hiddenAdultScene++;
       else hiddenAdultPlayable++;
@@ -605,6 +532,7 @@ function getWallpapersResponse() {
 
   return {
     items: visibleItems,
+    hiddenItems,
     counts: {
       total: customCount + videoCount + webCount,
       video: videoCount,
@@ -614,8 +542,10 @@ function getWallpapersResponse() {
       hiddenAdult: hiddenAdultPlayable + hiddenAdultScene,
       hiddenAdultPlayable,
       hiddenAdultScene,
+      hiddenByUser,
       hideAdult,
     },
+    scanInfo: lastScanInfo,
   };
 }
 
@@ -637,6 +567,7 @@ function toPublicItem(item) {
     hasTimeSlots: Boolean(item.hasTimeSlots),
     timeSlotCount: item.timeSlotCount || 0,
     slots: item.slots || null,
+    rescuedByWeConfig: Boolean(item.rescuedByWeConfig),
   };
 }
 
@@ -688,6 +619,7 @@ class CdpSession {
     this.closed = false;
     this.inFlight = false;
     this.lastBoundsSync = 0;
+    this.registeredScriptId = '';
   }
 
   connect() {
@@ -793,10 +725,17 @@ class CdpSession {
         // runtime might not be enabled yet
       }
 
-      if (!v || !v.loaded || !v.hasHost || v.ver !== 8) {
+      if (!v || !v.loaded || !v.hasHost || v.ver !== INJECT_VERSION) {
         await this.send('Page.enable');
         await this.send('Runtime.enable');
         await this.send('Page.setBypassCSP', { enabled: true });
+
+        if (this.registeredScriptId) {
+          await this.send('Page.removeScriptToEvaluateOnNewDocument', {
+            identifier: this.registeredScriptId,
+          }).catch(() => {});
+          this.registeredScriptId = '';
+        }
 
         const clientSrc = await fsp.readFile(CLIENT_INJECT_PATH, 'utf8');
         const bootstrap = {
@@ -806,7 +745,10 @@ class CdpSession {
         };
         const payload = `window.__AGY_WP_BOOTSTRAP__ = ${JSON.stringify(bootstrap)};\n${clientSrc}`;
 
-        await this.send('Page.addScriptToEvaluateOnNewDocument', { source: payload });
+        const addRes = await this.send('Page.addScriptToEvaluateOnNewDocument', { source: payload });
+        if (addRes && addRes.identifier) {
+          this.registeredScriptId = addRes.identifier;
+        }
         const evalRes = await this.send('Runtime.evaluate', { expression: payload, awaitPromise: false });
         if (evalRes && evalRes.exceptionDetails) {
           logError(`Inject exception on ${this.url}: ${JSON.stringify(evalRes.exceptionDetails)}`);
@@ -868,27 +810,37 @@ class CdpSession {
 
 const attachedTargets = new Map();
 let cdpPolling = false;
+let lastForeignCdpLogAt = 0;
 
-function isMainAntigravityPage(t) {
-  if (!t || t.type !== 'page' || !t.webSocketDebuggerUrl) return false;
-  const u = String(t.url || '');
-  if (!u || u === 'about:blank') return false;
-  if (u.startsWith('devtools://') || u.startsWith('data:') || u.startsWith('chrome-extension://')) return false;
-  return true;
+async function fetchJsonWithTimeout(url, timeoutMs = 1200) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { signal: controller.signal });
+    if (!resp.ok) return null;
+    return await resp.json();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function pollCdp() {
   if (cdpPolling) return;
   cdpPolling = true;
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1200);
-    const resp = await fetch(`http://127.0.0.1:${config.cdpPort}/json/list`, {
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!resp.ok) return;
-    const targets = await resp.json();
+    // Verify the CDP port belongs to Antigravity/Electron before attaching (prevents injecting into Chrome/Cursor)
+    const ver = await fetchJsonWithTimeout(`http://127.0.0.1:${config.cdpPort}/json/version`, 1000);
+    if (!ver) return;
+    if (!isAntigravityCdpVersion(ver)) {
+      const now = Date.now();
+      if (now - lastForeignCdpLogAt > 30000) {
+        lastForeignCdpLogAt = now;
+        logError(`Skipped non-Antigravity CDP endpoint on port ${config.cdpPort}: ${ver.Browser || ''} / ${ver['User-Agent'] || ''}`);
+      }
+      return;
+    }
+
+    const targets = await fetchJsonWithTimeout(`http://127.0.0.1:${config.cdpPort}/json/list`, 1200);
     const validTargets = Array.isArray(targets) ? targets.filter(isMainAntigravityPage) : [];
 
     for (const t of validTargets) {
@@ -935,11 +887,6 @@ function sendJson(res, status, data) {
     'Cache-Control': 'no-store',
   });
   res.end(body);
-}
-
-function isAuthorized(req) {
-  const tok = req.headers['x-agy-token'];
-  return typeof tok === 'string' && tok === API_TOKEN;
 }
 
 async function readRequestBody(req, maxBytes = 256 * 1024) {
@@ -1045,6 +992,8 @@ let sceneJob = {
   resultId: '',
   outputFileName: '',
   statusFile: '',
+  tempDir: '',
+  recordTimeSlots: true,
   child: null,
   autoApply: true,
 };
@@ -1112,7 +1061,10 @@ async function startSceneRecord({ id, duration = 14, autoApply = true, cleanHud 
   const outputMp4 = path.join(CUSTOM_DIR, fileName);
   const bundleDir = path.join(CUSTOM_DIR, bundleName);
   const thumbDest = path.join(CUSTOM_THUMBS_DIR, `${baseName}.jpg`);
-  const statusFile = path.join(os.tmpdir(), `agy_scene_status_${Date.now()}.json`);
+  const stamp = `${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const statusFile = path.join(os.tmpdir(), `agy_scene_status_${stamp}.json`);
+  const tempDir = path.join(os.tmpdir(), `agy_scene_rec_${stamp}`);
+  const wantTimeSlots = recordTimeSlots !== false;
 
   await fsp.mkdir(CUSTOM_DIR, { recursive: true });
   await fsp.mkdir(CUSTOM_THUMBS_DIR, { recursive: true });
@@ -1131,9 +1083,10 @@ async function startSceneRecord({ id, duration = 14, autoApply = true, cleanHud 
     '-Height', '1080',
     '-Fps', '30',
     '-CleanHud', cleanHud === false ? 'false' : 'true',
-    '-RecordTimeSlots', recordTimeSlots === false ? 'false' : 'true',
+    '-RecordTimeSlots', wantTimeSlots ? 'true' : 'false',
     '-Title', item.title,
     '-StatusFile', statusFile,
+    '-TempDir', tempDir,
   ];
 
   const child = spawn('powershell.exe', psArgs, {
@@ -1159,6 +1112,8 @@ async function startSceneRecord({ id, duration = 14, autoApply = true, cleanHud 
     resultId: '',
     outputFileName: fileName,
     statusFile,
+    tempDir,
+    recordTimeSlots: wantTimeSlots,
     child,
     autoApply: autoApply !== false,
   };
@@ -1174,16 +1129,20 @@ async function startSceneRecord({ id, duration = 14, autoApply = true, cleanHud 
 
     const hasBundle = await dirExists(bundleDir);
     const hasMp4 = await fileExists(outputMp4);
+    const useBundle = jobRef.recordTimeSlots ? hasBundle : (!hasMp4 && hasBundle);
     if (code === 0 && (hasBundle || hasMp4)) {
+      if (!jobRef.recordTimeSlots && hasMp4 && hasBundle) {
+        await fsp.rm(bundleDir, { recursive: true, force: true }).catch(() => {});
+      }
       await scanWallpapers();
-      const createdId = hasBundle
+      const createdId = useBundle
         ? ('timevar:' + Buffer.from(bundleName, 'utf8').toString('base64url'))
         : ('custom:' + Buffer.from(fileName, 'utf8').toString('base64url'));
       jobRef.stage = 'done';
       jobRef.progress = 100;
       jobRef.resultId = createdId;
       jobRef.error = '';
-      jobRef.message = hasBundle
+      jobRef.message = useBundle
         ? `「${jobRef.title}」全天候时段录制完成，已自动入库！`
         : `「${jobRef.title}」录制完成，已自动入库！`;
       if (jobRef.autoApply) {
@@ -1205,9 +1164,15 @@ async function startSceneRecord({ id, duration = 14, autoApply = true, cleanHud 
     }
 
     const sf = jobRef.statusFile;
+    const td = jobRef.tempDir;
     jobRef.statusFile = '';
+    jobRef.tempDir = '';
     if (sf) {
-      fsp.unlink(sf).catch(() => {});
+      removePathWithRetry(sf, false);
+      removePathWithRetry(`${sf}.tmp`, false);
+    }
+    if (td) {
+      removePathWithRetry(td, true);
     }
   });
 
@@ -1227,6 +1192,8 @@ async function startSceneRecord({ id, duration = 14, autoApply = true, cleanHud 
 
 async function cancelSceneRecord() {
   const child = sceneJob.child;
+  const tempDirToClean = sceneJob.tempDir;
+  const statusFileToClean = sceneJob.statusFile;
   sceneJob.stage = 'cancelled';
   sceneJob.active = false;
   sceneJob.progress = 0;
@@ -1235,8 +1202,24 @@ async function cancelSceneRecord() {
 
   if (child && child.pid) {
     try {
-      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {
+        if (tempDirToClean) {
+          setTimeout(() => removePathWithRetry(tempDirToClean, true), 300).unref();
+        }
+        if (statusFileToClean) {
+          setTimeout(() => {
+            removePathWithRetry(statusFileToClean, false);
+            removePathWithRetry(`${statusFileToClean}.tmp`, false);
+          }, 300).unref();
+        }
+      });
     } catch {}
+  } else {
+    if (tempDirToClean) removePathWithRetry(tempDirToClean, true);
+    if (statusFileToClean) {
+      removePathWithRetry(statusFileToClean, false);
+      removePathWithRetry(`${statusFileToClean}.tmp`, false);
+    }
   }
 
   // Always close any leftover WE preview window
@@ -1274,8 +1257,9 @@ const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url, `http://127.0.0.1:${config.serverPort}`);
     const pathname = reqUrl.pathname;
 
+    // Public minimal health & readiness checks (used by launch.ps1 & splash.ps1)
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, pid: process.pid, version: '1.0.0' });
+      return sendJson(res, 200, { ok: true, pid: process.pid, version: '1.1.0' });
     }
 
     if (req.method === 'GET' && pathname === '/api/ready') {
@@ -1283,23 +1267,29 @@ const server = http.createServer(async (req, res) => {
       const cdpConnected = sessions.length > 0;
       const injected = sessions.some((s) => s.injected);
       const ready = sessions.some((s) => s.ready);
-      const activeTarget = sessions.find((s) => s.ready) || sessions[0] || null;
       return sendJson(res, 200, {
         ok: true,
         cdpConnected,
         injected,
         ready,
-        activeTargetTitle: activeTarget ? activeTarget.title : '',
       });
     }
 
+    // Authenticated API endpoints (prevent arbitrary websites from reading local wallpaper library or config)
     if (req.method === 'GET' && pathname === '/api/config') {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
       return sendJson(res, 200, config);
     }
 
     if (req.method === 'POST' && pathname === '/api/config') {
-      if (!isAuthorized(req)) return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
       const patch = await readRequestBody(req);
+      const prevScope = config.workshopScope;
+      const prevWorkshopDir = config.workshopDir;
       const next = { ...config };
       for (const [k, v] of Object.entries(patch || {})) {
         if (ALLOWED_CONFIG_KEYS.has(k)) {
@@ -1307,11 +1297,17 @@ const server = http.createServer(async (req, res) => {
         }
       }
       const saved = await saveConfig(next);
+      if (saved.workshopScope !== prevScope || saved.workshopDir !== prevWorkshopDir) {
+        await scanWallpapers();
+      }
       await broadcastConfig(saved);
       return sendJson(res, 200, saved);
     }
 
     if (req.method === 'GET' && pathname === '/api/wallpapers') {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
       if (reqUrl.searchParams.get('refresh') === '1' || wallpaperList.length === 0) {
         const result = await scanWallpapers();
         return sendJson(res, 200, result);
@@ -1320,29 +1316,41 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/scene/status') {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
       return sendJson(res, 200, await readSceneJobStatus());
     }
 
     if (req.method === 'POST' && pathname === '/api/scene/record') {
-      if (!isAuthorized(req)) return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
       const body = await readRequestBody(req);
       const result = await startSceneRecord(body || {});
       return sendJson(res, result.status || 200, result.payload);
     }
 
     if (req.method === 'POST' && pathname === '/api/scene/cancel') {
-      if (!isAuthorized(req)) return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
       const result = await cancelSceneRecord();
       return sendJson(res, 200, result);
     }
 
     if (req.method === 'GET' && pathname === '/api/splash') {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
       const info = await scanSplash();
       return sendJson(res, 200, info);
     }
 
     if (req.method === 'POST' && pathname === '/api/splash/preview') {
-      if (!isAuthorized(req)) return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
       const child = spawn(
         'powershell.exe',
         ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-STA', '-File', SPLASH_PS1, '-Preview'],
@@ -1353,7 +1361,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/open-folder') {
-      if (!isAuthorized(req)) return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
       const body = await readRequestBody(req);
       const targetDir = body.target === 'splash' ? SPLASH_DIR : (body.target === 'custom' ? CUSTOM_DIR : null);
       if (!targetDir) {
@@ -1366,12 +1376,22 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/client-inject.js') {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, true)) {
+        res.writeHead(401);
+        res.end('Unauthorized');
+        return;
+      }
       return await serveFile(req, res, CLIENT_INJECT_PATH, 'no-store');
     }
 
     // Time-varying bundle asset serving: /timevar/:id/:file
     const tvMatch = /^\/timevar\/([^/]+)\/([^/]+)$/.exec(pathname);
     if ((req.method === 'GET' || req.method === 'HEAD') && tvMatch) {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, true)) {
+        res.writeHead(401);
+        res.end('Unauthorized');
+        return;
+      }
       const id = decodeURIComponent(tvMatch[1]);
       const file = decodeURIComponent(tvMatch[2]);
       const item = wallpaperMap.get(id);
@@ -1392,6 +1412,11 @@ const server = http.createServer(async (req, res) => {
     // Media streaming: /media/:id
     const mediaMatch = /^\/media\/([^/]+)$/.exec(pathname);
     if ((req.method === 'GET' || req.method === 'HEAD') && mediaMatch) {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, true)) {
+        res.writeHead(401);
+        res.end('Unauthorized');
+        return;
+      }
       const id = decodeURIComponent(mediaMatch[1]);
       const item = wallpaperMap.get(id);
       if (!item || (item.kind !== 'video' && item.kind !== 'image')) {
@@ -1405,6 +1430,11 @@ const server = http.createServer(async (req, res) => {
     // Thumbnail streaming: /thumb/:id
     const thumbMatch = /^\/thumb\/([^/]+)$/.exec(pathname);
     if ((req.method === 'GET' || req.method === 'HEAD') && thumbMatch) {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, true)) {
+        res.writeHead(401);
+        res.end('Unauthorized');
+        return;
+      }
       const id = decodeURIComponent(thumbMatch[1]);
       const item = wallpaperMap.get(id);
       if (!item || !item.previewPath) {
@@ -1415,7 +1445,7 @@ const server = http.createServer(async (req, res) => {
       return await serveFile(req, res, item.previewPath, 'public, max-age=3600');
     }
 
-    // Web wallpaper asset serving: /web/:id/*
+    // Web wallpaper asset serving: /web/:id/* (whitelisted web wallpaper directory)
     const webMatch = /^\/web\/([^/]+)\/(.*)$/.exec(pathname);
     if ((req.method === 'GET' || req.method === 'HEAD') && webMatch) {
       const id = decodeURIComponent(webMatch[1]);
@@ -1530,6 +1560,8 @@ server.on('error', async (err) => {
   process.exit(1);
 });
 
+await trimLogIfOversized(LOG_PATH);
+await cleanupOrphanTempFiles();
 await scanWallpapers();
 server.listen(config.serverPort, '127.0.0.1', () => {
   startLoops();

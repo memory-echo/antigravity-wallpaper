@@ -2,7 +2,7 @@
 
 # Antigravity Wallpaper
 
-**专为 Windows 版 Antigravity 打造的零入侵动态壁纸、Wallpaper Engine 场景壁纸与全天候切换、浅色磨砂玻璃主题及可选 DIY 并行开机动画伴侣。**
+**专为 Windows 版 Antigravity 打造的零入侵动态壁纸、Wallpaper Engine 场景壁纸与全天候切换、浅色与深色自适应磨砂玻璃主题及可选 DIY 并行开机动画伴侣。**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows)](#环境要求)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022.0-339933?style=flat-square&logo=node.js)](#环境要求)
@@ -71,11 +71,11 @@
 
 | 模块 | 功能亮点 |
 | :--- | :--- |
-| **浅色磨砂视觉面板** | 右下角可自由拖拽的悬浮按钮，点击呼出毛玻璃控制面板，实时调节 **遮罩透明度**、**侧边栏透明度**、**输入框透明度**、**内容区透明度**、**背景模糊度**、**亮度** 与 **饱和度**。 |
+| **浅色 / 深色自适应磨砂面板** | 实时自动跟随 Antigravity 及系统浅色/深色主题秒级切换（也支持手动 **自动 / 浅色 / 深色**），右下角可拖拽悬浮按钮呼出毛玻璃控制台，实时调节 **柔光遮罩**、**侧边栏蒙版**、**输入框通透**、**浮层/代码底色**、**背景模糊度**、**亮度** 与 **饱和度**。 |
 | **本地自定义壁纸** | 支持 `.mp4`、`.webm`、`.mov`、`.m4v`、`.gif`、`.png`、`.jpg`、`.jpeg`、`.webp`，拖入 `custom-wallpapers/` 即可通过 HTTP Range 流式无缝循环播放。 |
-| **Wallpaper Engine 联动** | 通过 Windows 注册表与 `libraryfolders.vdf` **自动探测任意盘符**的 Steam 库，一键扫描本地创意工坊中的 **视频 / 网页 / 场景** 壁纸，并内置 18+/NSFW 自动过滤开关。 |
-| **场景壁纸录制与分时段切换** | 支持将 Wallpaper Engine 的交互式 **场景（Scene）壁纸** 一键转为无缝循环 `.mp4`（自动去 HUD、FFmpeg 无缝衔接）；支持含昼夜/时段属性的场景自动提取 **清晨 / 白天 / 黄昏 / 夜晚** 多时段素材并随真实时间自动切换。 |
-| **可选 DIY 并行开机动画** | **默认关闭**，不打扰日常启动。可在面板「开机动画」页随时开启，自由放入自己制作的 `.mp4 / .wmv / .mov` 视频（不放视频则展示内置极简浅色星芒动画），在 Antigravity 冷启动加载期间并行播放，支持多屏与 Per-Monitor DPI v2 窗口 1:1 对齐。 |
+| **Wallpaper Engine 智能联动** | 跨盘符自动扫描全部 Steam 库（支持新旧 `libraryfolders.vdf`），**默认仅显示当前登录 Steam 账号已订阅的壁纸**（自动过滤其他账号残留、取消订阅孤儿目录与残缺场景，并自动从 WE 配置补回本机常用壁纸），支持面板切换 **当前账号 / 本机已安装 / 仅自定义**、内置 18+ 过滤，以及独立的 **「已隐藏」** 栏支持单张精准恢复。 |
+| **场景壁纸录制与分时段切换** | 支持将 Wallpaper Engine 的交互式 **场景（Scene）壁纸** 一键转为无缝循环 `.mp4`（自动去 HUD、FFmpeg 无缝衔接）；支持含昼夜/时段属性的场景自动提取 **清晨 / 白天 / 黄昏 / 夜晚** 多时段素材并随真实时间自动切换；内置录制中断二次确认与全链路零垃圾自动清理。 |
+| **可选 DIY 并行开机动画** | **默认关闭**，不打扰日常启动。可在面板「开机」页随时开启，自由放入自己制作的 `.mp4 / .wmv / .mov` 视频（不放视频则展示内置极简浅色星芒动画），在 Antigravity 冷启动加载期间并行播放，支持多屏与 Per-Monitor DPI v2 窗口 1:1 对齐。 |
 
 ---
 
@@ -84,12 +84,12 @@
 ```text
 桌面 / 开始菜单快捷方式
   └──▶ launch.vbs（无黑框静默启动包装）
-         └──▶ launch.ps1（Node 22+ 与原版进程防呆检测）
+         └──▶ launch.ps1（Node 22+ / 端口冲突 / 原版进程防呆检测）
                 ├──▶ splash.ps1        [可选] 冷启动并行 WPF 开机动画（默认关闭）
                 ├──▶ Antigravity.exe   携带仅本机参数 --remote-debugging-port=9222 启动
                 └──▶ server.mjs        本地服务 127.0.0.1:17823（随主程序退出自动结束）
-                       ├──▶ CDP 热注入       ──▶ Antigravity 界面（Shadow DOM 面板 + 随机 X-Agy-Token）
-                       ├──▶ 白名单媒体流     ──▶ custom-wallpapers/ 与 Steam 创意工坊（HTTP Range 流式播放）
+                       ├──▶ CDP 热注入       ──▶ Antigravity 界面（目标身份校验 + Shadow DOM 面板 + 随机 X-Agy-Token）
+                       ├──▶ 白名单媒体流     ──▶ custom-wallpapers/ 与多库 Steam 创意工坊（按当前账号过滤 + Range 流）
                        └──▶ record-scene.ps1 ──▶ [可选] WE 场景壁纸转无缝循环 MP4 / 原生 .pkg 多时段包
 ```
 
@@ -98,7 +98,7 @@
 ## 环境要求
 
 - **操作系统**：Windows 10 / Windows 11（x64）
-- **运行环境**：[Node.js](https://nodejs.org/) **22.0+**（使用内置原生 `WebSocket`）
+- **运行环境**：[Node.js](https://nodejs.org/) **22.0+**（使用内置原生 `WebSocket`，自动兼容常规安装及 nvm / Volta / Scoop）
 - **宿主软件**：已安装本地版 Antigravity（自动探测 `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe` 等标准路径）
 - **可选依赖**：
   - Steam **Wallpaper Engine**（仅在使用创意工坊壁纸时需要）
@@ -151,8 +151,8 @@ winget install Gyan.FFmpeg
    - **无需提前手动开 Steam 或 Wallpaper Engine**：脚本会自动检测，如果 WE 未运行会自动帮你拉起到系统托盘（录完保留在托盘，方便后续使用）。
    - 如果该场景是内置多时段视频的 `.pkg` 壁纸，会走**约 3 秒纯后台无损直出通道，全程不弹任何窗口**。
    - 如果是实时 3D/特效渲染场景，点击录制后会**短暂弹出一个独立预览窗录制约 12～20 秒**（**绝不改动你的桌面壁纸**）。录制这十几秒期间请暂勿用其他窗口遮挡预览窗；抓帧一结束预览窗会**立刻自动关闭**，后续 MP4 无缝合成全程在后台静默完成。
-3. **Antigravity 官方点「重启以应用更新」后壁纸暂时没出现**：这是正常现象——官方更新器自动重开的是不带 `--remote-debugging-port=9222` 的裸程序。只需关闭一次，再从你的壁纸快捷方式点开即可立刻恢复（使用上方 **方式 B** 独立快捷方式可彻底防止更新器重置图标）。
-4. **DIY 开机动画默认关闭**：新用户开箱即用零启动弹窗打扰；有兴趣时在面板「开机动画」页自行开启即可。开启后，首次正常打开 Antigravity 会自动记录你的真实窗口位置，下次冷启动即可在单屏或多屏下精准对齐。
+3. **Antigravity 官方点「重启以应用更新」后壁纸暂时没出现**：这是正常现象——官方更新器自动重开的是不带 `--remote-debugging-port=9222` 的裸程序。只需关闭一次，再从你的壁纸快捷方式点开即可立刻恢复（推荐使用「创建独立快捷方式」可彻底防止更新器重置图标）。
+4. **DIY 开机动画默认关闭**：新用户开箱即用零启动弹窗打扰；有兴趣时在面板「开机」页自行开启即可。开启后，首次正常打开 Antigravity 会自动记录你的真实窗口位置，下次冷启动即可在单屏或多屏下精准对齐。
 5. **自定义路径与端口**：如果你的 `Antigravity.exe` 或 Steam 创意工坊装在非常规位置，或本机 `9222` / `17823` 端口被其他工具占用，只需修改本机生成的 `config.json`（字段说明见 [`config.example.json`](config.example.json)）。
 
 ---
@@ -160,10 +160,10 @@ winget install Gyan.FFmpeg
 ## 进阶使用说明
 
 ### 添加本地自定义壁纸
-打开右下角壁纸面板 → 切换到 **「自定义」** → 点击 **「打开文件夹」**（即 `custom-wallpapers/`）→ 拖入喜欢的视频、GIF 或图片 → 点击 **「刷新」** 即可选用。
+打开右下角壁纸面板 → 切换到 **「自定义」** → 点击 **「目录」**（即 `custom-wallpapers/`）→ 拖入喜欢的视频、GIF 或图片 → 点击 **「刷新」** 即可选用。
 
 ### DIY 并行开机动画（可选玩法）
-1. 打开壁纸面板 → 切换到 **「开机动画」** 标签页。
+1. 打开壁纸面板 → 切换到 **「开机」** 标签页。
 2. 打开 **「启动时并行播放开机动画」** 开关（开源版本默认关闭，按需开启）。
 3. 点击 **「打开开机动画文件夹」**（即 `splash/`），放入你自己的 `.mp4`、`.wmv` 或 `.mov` 视频（推荐 16:9 横屏、3～5 秒）。
    - 如果文件夹为空，启用后会展示内置的极简浅色星芒动画。
@@ -172,17 +172,19 @@ winget install Gyan.FFmpeg
 
 ### 配置文件（`config.json`）
 首次调整设置时会自动生成本机 `config.json`（不纳入 Git 版本控制）。所有配置项可参考 [`config.example.json`](config.example.json)，支持以下高级自定义项：
+- `themeMode`：`auto`（自动跟随浅色/深色）、`light` 或 `dark`
+- `workshopScope`：`current-account`（默认仅当前 Steam 账号订阅）、`installed`（本机有效已安装）、`custom-only`（仅自定义目录）
 - `antigravityExe`：自定义 `Antigravity.exe` 路径（留空则自动探测）
-- `workshopDir`：自定义 Steam 创意工坊 `431960` 目录路径（留空则自动跨盘符探测）
+- `workshopDir`：自定义 Steam 创意工坊 `431960` 目录路径（留空则自动跨盘符探测全部 Steam 库）
 - `cdpPort` / `serverPort`：若本地 `9222` 或 `17823` 端口冲突，可自行修改
 
 ---
 
 ## 安全与隐私说明
 
-- **仅限本机回环**：本地服务（`127.0.0.1:17823`）与 Antigravity 的 CDP 端口（`--remote-debugging-address=127.0.0.1`）均严格绑定 `127.0.0.1`，绝不暴露到局域网或公网。
-- **每次启动随机 Token 防跨站**：`server.mjs` 每次启动都会生成 48 位随机 `X-Agy-Token`，仅通过本机 CDP 注入给 Antigravity 页面持有；所有修改配置、打开目录、启动/取消录制、预览开屏的 `POST` 接口均强制校验该 Token，未授权跨站请求一律返回 `401`。
-- **白名单媒体读取**：所有文件接口仅放行已扫描注册的壁纸 ID，并配合 `isInsideDir()` 严格防范目录穿越。
+- **仅限本机回环 & 严格 CDP 隔离**：本地服务（`127.0.0.1:17823`）与 Antigravity 的 CDP 端口（`--remote-debugging-address=127.0.0.1`）均严格绑定 `127.0.0.1`；注入前会校验 `/json/version` 防止误注入 Chrome / Cursor 等共用调试端口的软件，并自动拦截外部 `http/https` 内置网页与登录弹窗，绝不向外部网页注入脚本或 Token。
+- **全接口每次启动随机 Token 鉴权**：`server.mjs` 每次启动都会生成 48 位随机 `X-Agy-Token`，仅通过本机 CDP 注入给 Antigravity 页面持有；除极简 `/api/health` 与 `/api/ready` 外，所有读取配置/壁纸列表、修改配置、媒体流、打开目录与录屏接口均强制校验该 Token，防止外部网页静默读取本机壁纸列表或配置。
+- **白名单媒体读取 & 零垃圾残留**：所有文件接口仅放行已扫描注册的壁纸 ID，并配合跨平台大小写感知的 `isInsideDir()` 严格防范目录穿越；录制中断或异常崩溃重启均会自动清扫临时文件并限制日志体积。
 - **零遥测**：100% 本地运行，不上传任何用户数据。
 
 ---
@@ -197,7 +199,9 @@ antigravity-wallpaper/
 ├── launch.ps1               # 主启动器：环境/进程智能检测、按需拉起开屏、本地服务与 Antigravity
 ├── ui-dialog.ps1            # 极简纯白 WPF 弹窗组件
 ├── server.mjs               # 本地 HTTP 媒体/控制服务 + CDP 热注入器 + 退出看门狗
-├── client-inject.js         # Shadow DOM 悬浮壁纸面板 + 浅色磨砂主题引擎
+├── client-inject.js         # Shadow DOM 悬浮壁纸面板 + 浅色/深色自适应磨砂主题引擎
+├── lib/                     # 核心模块：security.mjs、steam-vdf.mjs、wallpaper-scanner.mjs
+├── test/                    # 零依赖 Node.js 单元测试（`npm test`）
 ├── splash.ps1               # 可选 WPF 并行开机动画（Per-Monitor DPI v2 + 多屏对齐）
 ├── record-scene.ps1         # 可选 Wallpaper Engine 场景壁纸转无缝 MP4 / 多时段录制脚本
 ├── apply-shortcut.ps1       # 自动备份原快捷方式并绑定启动器（支持 GUI / CLI）
@@ -221,7 +225,7 @@ antigravity-wallpaper/
 > ```
 
 ### 必须安装 Wallpaper Engine 或 FFmpeg 才能用吗？
-不需要，这两者都是**可选项**。即使没有安装它们，你依然可以直接把本地视频、GIF 或图片放进 `custom-wallpapers/` 使用，并享受全部浅色磨砂调节与可选 DIY 开机动画功能。
+不需要，这两者都是**可选项**。即使没有安装它们，你依然可以直接把本地视频、GIF 或图片放进 `custom-wallpapers/` 使用，并享受全部浅色/深色自适应磨砂调节与可选 DIY 开机动画功能。
 
 ---
 
