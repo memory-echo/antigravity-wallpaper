@@ -1,0 +1,26 @@
+name: "Feature Request / 功能建议"
+description: "Suggest a new feature or UX improvement / 提交新功能想法或体验优化建议"
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出任何能让 Antigravity Wallpaper 更好用的创意与体验改进建议！
+        Ideas and UX improvements are always welcome!
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: "Feature idea / 功能设想"
+      description: "Describe the feature or improvement you'd like to see / 描述你希望新增或优化的功能"
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: "Use case / 使用场景"
+      description: "Why would this be helpful? / 在什么场景下会很有用？"
+    validations:
+      required: false

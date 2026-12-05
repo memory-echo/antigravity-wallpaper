@@ -1,0 +1,47 @@
+name: "Bug Report / 问题反馈"
+description: "Report a bug or unexpected behavior / 反馈使用中遇到的异常或 Bug"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请填写下方关键信息，方便快速定位问题。
+        Thanks for reporting! Please fill in the details below so we can reproduce and fix it quickly.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "What happened? / 问题描述"
+      description: "Briefly describe what went wrong and what you expected / 简述遇到的问题及预期效果"
+      placeholder: "例如：点击场景壁纸录制时提示..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Steps to reproduce / 复现步骤"
+      placeholder: |
+        1. Double-click launch.vbs / 双击 launch.vbs 启动
+        2. Open wallpaper panel -> ... / 打开壁纸面板 -> ...
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: "Environment / 运行环境"
+      description: "Windows version & Node.js version (`node -v`) / 系统版本与 Node.js 版本"
+      placeholder: "e.g. Windows 11 24H2, Node v22.14.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Relevant logs or screenshots (optional) / 相关日志或截图（可选）"
+      description: "Paste relevant lines from server.log / record-scene.log (avoid sharing personal paths or sensitive data)"
+      placeholder: "可粘贴 server.log 或 record-scene.log 中的报错段落（注意隐藏个人敏感信息）"
+    validations:
+      required: false
