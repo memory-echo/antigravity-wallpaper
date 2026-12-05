@@ -2,7 +2,7 @@
 
 # Antigravity Wallpaper
 
-**Non-invasive dynamic wallpaper, Wallpaper Engine Scene & Time-of-Day converter, light frosted-glass UI, and optional DIY parallel splash companion for Antigravity (Windows).**
+**Non-invasive dynamic wallpaper, Wallpaper Engine Scene & Time-of-Day converter, adaptive Light & Dark frosted-glass UI, and optional DIY parallel splash companion for Antigravity (Windows).**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows)](#requirements)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022.0-339933?style=flat-square&logo=node.js)](#requirements)
@@ -71,10 +71,10 @@ Most IDE/app wallpaper tools only support static images or plain `.mp4` videos a
 
 | Category | Highlights |
 | :--- | :--- |
-| **Adaptive Light & Dark Glass Theme** | Auto-detects Antigravity's Light or Dark mode (with manual **Auto / Light / Dark** switch) + draggable glass panel with live sliders for **Veil Opacity**, **Sidebar Opacity**, **Input Opacity**, **Content Opacity**, **Backdrop Blur**, **Brightness**, and **Saturation**. |
+| **Adaptive Light & Dark Glass Theme** | Real-time automatic Light/Dark detection that follows Antigravity & OS theme switches instantly (plus manual **Auto / Light / Dark** switch) + draggable glass panel with live sliders for **Veil Opacity**, **Sidebar Opacity**, **Input Opacity**, **Content Opacity**, **Backdrop Blur**, **Brightness**, and **Saturation**. |
 | **Local Custom Wallpapers** | Drop `.mp4`, `.webm`, `.mov`, `.m4v`, `.gif`, `.png`, `.jpg`, `.jpeg`, `.webp` directly into `custom-wallpapers/` and apply immediately with HTTP Range streaming. |
-| **Smart Wallpaper Engine Integration** | Scans **all** Steam libraries across drives (modern & legacy `libraryfolders.vdf`), **defaults to the currently logged-in Steam account's subscriptions** (`appworkshop_431960.acf` + automatic rescue of frequently used shared wallpapers from WE `config.json`), filters unsubscribed orphans & broken folders, and supports per-card hide + NSFW/18+ filtering. |
-| **Scene Wallpaper Conversion & Time-of-Day** | One-click conversion of Wallpaper Engine **Scene** wallpapers into seamless looping `.mp4` (using `wallpaper64.exe` + FFmpeg), including automatic multi-slot **Morning / Day / Dusk / Night** extraction & real-time time-of-day switching. |
+| **Smart Wallpaper Engine Integration** | Scans **all** Steam libraries across drives (modern & legacy `libraryfolders.vdf`), **defaults to the currently logged-in Steam account's subscriptions** (`appworkshop_431960.acf` + automatic rescue of frequently used shared wallpapers from WE `config.json`), filters unsubscribed orphans & broken folders, and includes a dedicated **Hidden** tab for per-wallpaper restore + built-in 18+ filtering. |
+| **Scene Wallpaper Conversion & Time-of-Day** | One-click conversion of Wallpaper Engine **Scene** wallpapers into seamless looping `.mp4` (using `wallpaper64.exe` + FFmpeg), including automatic multi-slot **Morning / Day / Dusk / Night** extraction, real-time time-of-day switching, safe cancel confirmation, and zero-residue temp cleanup. |
 | **Optional DIY Parallel Splash Screen** | Disabled by default so new users get zero surprise popups. Turn it on anytime in the **Splash** tab to play your own `.mp4 / .wmv / .mov` video (or the built-in minimalist sparkle animation) in parallel while Antigravity cold-starts, with multi-monitor DWM 1:1 window tracking. |
 
 ---
@@ -180,9 +180,9 @@ Open the floating panel → **Custom** tab → click **Folder** (or open `custom
 
 ## Security & Privacy
 
-- **Loopback-only binding & CDP verification**: Both the HTTP helper (`127.0.0.1:17823`) and Antigravity's CDP flag (`--remote-debugging-address=127.0.0.1`) bind strictly to localhost, and `/json/version` is verified before attaching so other browsers/IDEs sharing port `9222` are never injected.
+- **Loopback-only binding & strict CDP isolation**: Both the HTTP helper (`127.0.0.1:17823`) and Antigravity's CDP flag (`--remote-debugging-address=127.0.0.1`) bind strictly to localhost; `/json/version` is verified so other browsers/IDEs sharing port `9222` are never injected, and external `http/https` webviews or OAuth popups are blocked from receiving scripts or tokens.
 - **Full Per-Launch API Token Auth**: Every time `server.mjs` starts, it generates a random 48-char hex `X-Agy-Token` passed exclusively to the injected Antigravity UI via local CDP. Aside from minimal `/api/health` and `/api/ready`, all config, wallpaper listing, media streaming, and mutating endpoints enforce this token to prevent arbitrary websites from reading local wallpaper lists or settings.
-- **Whitelisted media serving**: File endpoints serve only registered wallpaper IDs verified with cross-platform case-aware `isInsideDir()` path-traversal protection.
+- **Whitelisted media serving & zero temp residue**: File endpoints serve only registered wallpaper IDs verified with cross-platform case-aware `isInsideDir()` path-traversal protection; recording cancellations and startup self-healing automatically clean up all temporary files and cap log sizes.
 - **Zero telemetry**: Everything runs 100% locally on your machine.
 
 ---
@@ -197,7 +197,9 @@ antigravity-wallpaper/
 ├── launch.ps1               # Entry script: smart checks, optional splash, daemon & Antigravity
 ├── ui-dialog.ps1            # Clean minimalist white WPF dialog helper
 ├── server.mjs               # Local HTTP media/API server + CDP hot-injector + watchdog
-├── client-inject.js         # Shadow DOM floating control panel + frosted-glass theme engine
+├── client-inject.js         # Shadow DOM floating panel + adaptive Light & Dark glass theme engine
+├── lib/                     # Core modules: security.mjs, steam-vdf.mjs, wallpaper-scanner.mjs
+├── test/                    # Zero-dependency Node.js unit tests (`npm test`)
 ├── splash.ps1               # Optional WPF parallel splash screen (Per-Monitor DPI v2)
 ├── record-scene.ps1         # Optional Wallpaper Engine Scene -> seamless MP4 / time-slot recorder
 ├── apply-shortcut.ps1       # Safe shortcut binder with automatic backup manifest
