@@ -1,6 +1,6 @@
 ﻿param(
   [switch]$IncludeStartMenu,
-  [switch]$CreateDesktopShortcut,
+  [switch]$Dedicated,
   [switch]$Gui,
   [string]$ShortcutPath = '',
   [string]$AntigravityExe = ''
@@ -85,21 +85,25 @@ if (-not (Test-Path -LiteralPath $vbsPath)) {
 }
 
 # Interactive GUI mode for one-click double-click install
-if ($Gui -and [string]::IsNullOrWhiteSpace($ShortcutPath) -and (Get-Command Show-AgyDialog -ErrorAction SilentlyContinue)) {
+if ($Gui -and (-not $Dedicated) -and [string]::IsNullOrWhiteSpace($ShortcutPath) -and (Get-Command Show-AgyDialog -ErrorAction SilentlyContinue)) {
   $choice = Show-AgyDialog `
     -Badge '一键绑定快捷方式' `
     -Title '选择快捷方式绑定方式' `
-    -Message '推荐使用「独立壁纸快捷方式」：在桌面新建一个「Antigravity (Wallpaper)」图标，完全不碰原版图标，且 Antigravity 官方更新时永远不会被覆盖。' `
-    -Hint '也可以选择直接替换原桌面图标（会自动在 backup/ 目录留存原图标备份，随时双击 restore-shortcut.vbs 即可一键还原）。' `
-    -PrimaryText '创建独立快捷方式（推荐）' `
-    -SecondaryText '替换原桌面快捷方式'
+    -Message '默认直接接管现有的 Antigravity 快捷方式（桌面 / 开始菜单 / 任务栏），不新增多余图标，原图标会自动备份到 backup/ 目录。' `
+    -Hint '绑定完成后，关闭并像平时一样重新打开 Antigravity 即可生效；随时双击 restore-shortcut.vbs 可一键还原。如不希望改动原图标，也可以选择创建独立快捷方式。' `
+    -PrimaryText '接管原快捷方式（推荐）' `
+    -SecondaryText '创建独立快捷方式'
 
   if ($choice -eq 'close') {
     exit 0
-  } elseif ($choice -eq 'primary') {
-    $desktopDir = [Environment]::GetFolderPath('Desktop')
-    $ShortcutPath = Join-Path $desktopDir 'Antigravity (Wallpaper).lnk'
+  } elseif ($choice -eq 'secondary') {
+    $Dedicated = $true
   }
+}
+
+if ($Dedicated -and [string]::IsNullOrWhiteSpace($ShortcutPath)) {
+  $desktopDir = [Environment]::GetFolderPath('Desktop')
+  $ShortcutPath = Join-Path $desktopDir 'Antigravity (Wallpaper).lnk'
 }
 
 $resolvedAgExe = Resolve-AntigravityExe -OverridePath $AntigravityExe
@@ -131,7 +135,45 @@ if (-not [string]::IsNullOrWhiteSpace($ShortcutPath)) {
       Bak  = (Join-Path $backupDir 'Antigravity.desktop.lnk.bak')
       CreateIfMissing = $false
     })
-  } else {
+  }
+
+  $startMenuRoots = @(
+    (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'),
+    (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs')
+  ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
+
+  $startCandidates = New-Object System.Collections.Generic.List[string]
+  foreach ($smRoot in $startMenuRoots) {
+    $startCandidates.Add((Join-Path $smRoot 'Antigravity.lnk'))
+    $startCandidates.Add((Join-Path $smRoot 'Antigravity\Antigravity.lnk'))
+  }
+  $foundStart = $startCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if ($foundStart) {
+    $targets.Add(@{
+      Key  = 'startmenu'
+      Name = '开始菜单快捷方式'
+      Lnk  = $foundStart
+      Bak  = (Join-Path $backupDir 'Antigravity.startmenu.lnk.bak')
+      CreateIfMissing = $false
+    })
+  } elseif ($IncludeStartMenu -and (-not $Gui)) {
+    Write-Warning "未找到开始菜单快捷方式（已检查：$($startCandidates -join ', ')）"
+  }
+
+  $taskbarDir = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+  $foundTaskbar = Join-Path $taskbarDir 'Antigravity.lnk'
+  if (Test-Path -LiteralPath $foundTaskbar) {
+    $targets.Add(@{
+      Key  = 'taskbar'
+      Name = '任务栏固定快捷方式'
+      Lnk  = $foundTaskbar
+      Bak  = (Join-Path $backupDir 'Antigravity.taskbar.lnk.bak')
+      CreateIfMissing = $false
+    })
+  }
+
+  # Only create a Desktop shortcut if no existing Desktop / Start Menu / Taskbar shortcut was found
+  if ($targets.Count -eq 0) {
     $desktop = [Environment]::GetFolderPath('Desktop')
     $targets.Add(@{
       Key  = 'desktop'
@@ -143,7 +185,7 @@ if (-not [string]::IsNullOrWhiteSpace($ShortcutPath)) {
   }
 }
 
-if ($IncludeStartMenu) {
+if ($IncludeStartMenu -and (-not [string]::IsNullOrWhiteSpace($ShortcutPath))) {
   $startMenuRoot = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
   $startCandidates = @(
     (Join-Path $startMenuRoot 'Antigravity.lnk'),
@@ -188,28 +230,15 @@ foreach ($t in $targets) {
     New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
   }
 
+  $createdBakNow = $false
   if ($existed) {
     # Only back up on first run to avoid overwriting the original shortcut backup
     if (-not (Test-Path -LiteralPath $t.Bak)) {
       Copy-Item -LiteralPath $t.Lnk -Destination $t.Bak -Force
+      $createdBakNow = $true
       if (-not $Gui) { Write-Output "已备份$($t.Name) -> $($t.Bak)" }
     } elseif (-not $Gui) {
       Write-Output "保留已有原始备份 -> $($t.Bak)"
-    }
-    $manifest[$t.Key] = [ordered]@{
-      name    = $t.Name
-      lnk     = $t.Lnk
-      bak     = (Split-Path -Path $t.Bak -Leaf)
-      created = $false
-    }
-  } else {
-    if (-not $manifest.ContainsKey($t.Key)) {
-      $manifest[$t.Key] = [ordered]@{
-        name    = $t.Name
-        lnk     = $t.Lnk
-        bak     = ''
-        created = $true
-      }
     }
   }
 
@@ -224,11 +253,30 @@ foreach ($t in $targets) {
       $sc.IconLocation = "$resolvedAgExe,0"
     }
     $sc.Save()
+
+    if ($existed) {
+      $manifest[$t.Key] = [ordered]@{
+        name    = $t.Name
+        lnk     = $t.Lnk
+        bak     = (Split-Path -Path $t.Bak -Leaf)
+        created = $false
+      }
+    } elseif (-not $manifest.ContainsKey($t.Key)) {
+      $manifest[$t.Key] = [ordered]@{
+        name    = $t.Name
+        lnk     = $t.Lnk
+        bak     = ''
+        created = $true
+      }
+    }
   } catch {
-    # Common Desktop (C:\Users\Public\Desktop) may deny non-admin writes; fall back cleanly to user Desktop
+    if ($createdBakNow -and (Test-Path -LiteralPath $t.Bak)) {
+      Remove-Item -LiteralPath $t.Bak -Force -ErrorAction SilentlyContinue
+    }
+    # Common Desktop (C:\Users\Public\Desktop) may deny non-admin writes; fall back cleanly to user Desktop only for desktop target
     $userDesktop = [Environment]::GetFolderPath('Desktop')
     $fallbackLnk = Join-Path $userDesktop 'Antigravity (Wallpaper).lnk'
-    if ($userDesktop -and ($saveTarget -ne $fallbackLnk)) {
+    if (($t.Key -eq 'desktop') -and $userDesktop -and ($saveTarget -ne $fallbackLnk)) {
       try {
         $sc2 = $wshell.CreateShortcut($fallbackLnk)
         $sc2.TargetPath = $wscriptExe
@@ -255,7 +303,12 @@ foreach ($t in $targets) {
         continue
       }
     } else {
-      throw
+      if ($Gui -and (Get-Command Show-AgyDialog -ErrorAction SilentlyContinue)) {
+        [void](Show-AgyDialog -Badge '权限提示' -Title '无法写入目标快捷方式' -Message "写入 $($t.Lnk) 失败：$($_.Exception.Message)" -Hint '如果是系统只读目录的快捷方式，可右键以管理员身份运行或改用个人桌面快捷方式。' -PrimaryText '知道了')
+      } else {
+        Write-Warning "写入$($t.Name)失败：$($_.Exception.Message)"
+      }
+      continue
     }
   }
   $actionWord = if ($usedUserFallback) { '原快捷方式位于只读公共桌面，已改为在个人桌面创建' } elseif ($existed) { '已更新' } else { '已创建' }
@@ -269,11 +322,16 @@ if ($manifest.Count -gt 0) {
   [System.IO.File]::WriteAllText($manifestPath, $json + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
 }
 
+if ((-not $Gui) -and ($summaryLines.Count -eq 0)) {
+  Write-Error '未能创建或更新任何快捷方式，请检查目标目录写入权限或使用 -ShortcutPath 指定可写路径。'
+  exit 1
+}
+
 if ($Gui -and (Get-Command Show-AgyDialog -ErrorAction SilentlyContinue)) {
   $msg = if ($summaryLines.Count -gt 0) {
-    ($summaryLines -join "`n") + "`n`n以后直接双击桌面图标即可自动启用动态壁纸与毛玻璃界面。"
+    ($summaryLines -join "`n") + "`n`n之后像平时一样打开 Antigravity 即可自动启用动态壁纸与毛玻璃界面。"
   } else {
-    '未处理任何快捷方式，请确认桌面路径可访问。'
+    '未处理任何快捷方式，请确认快捷方式路径可访问。'
   }
   $doneChoice = Show-AgyDialog `
     -Badge '绑定完成' `

@@ -106,30 +106,60 @@ Desktop / Start Menu Shortcut
 
 ---
 
-## Quick Start (Step-by-Step)
+## Quick Start
 
-### 1. Check Node.js 22+
+### Option A: Let Antigravity Agent Install It for You (Easiest)
+
+Using the Windows **Antigravity** desktop app? You do **not** need any extra CLI tool, Git, or even Node.js pre-installed — simply paste this into the Antigravity chat:
+
+```text
+Please install this project for me: https://github.com/memory-echo/antigravity-wallpaper
+```
+
+The agent will install into a stable folder, set up the runtime if needed, and seamlessly update your existing Antigravity shortcuts (with automatic backup and zero extra icons). When it finishes, just **close and reopen Antigravity normally** and the floating wallpaper button will appear in the bottom-right corner.
+
+<details>
+<summary><b>🤖 Instructions for AI Agents (strictly follow; full guide in <code>AGENTS.md</code>)</b></summary>
+
+1. **Check OS**: Windows 10/11 only (stop and inform the user on other platforms).
+2. **Use a persistent directory**: Default to `%LOCALAPPDATA%\antigravity-wallpaper` (unless the user specifies another path; **never** clone into `%TEMP%` or an unrelated workspace).
+   - If `git` is available: `git clone` (or `git pull --ff-only` if already present).
+   - If `git` is unavailable: download `https://github.com/memory-echo/antigravity-wallpaper/archive/refs/heads/main.zip` with PowerShell `Invoke-WebRequest` + `Expand-Archive` while preserving existing `config.json`, `custom-wallpapers/`, `splash/`, `backup/`, and `tools/`.
+3. **Ensure Node.js 22+**: If missing or `< 22`, ask the user and install via `winget install -e --id OpenJS.NodeJS.LTS`, or extract the official Node 22 LTS Windows x64 `.zip` into `<installDir>\tools\node\` (`launch.ps1` auto-detects `tools\node\node.exe` without admin rights).
+4. **Skip `npm install`** (zero external dependencies). Optionally run `npm run check`.
+5. **Update existing shortcuts non-interactively (zero duplicate icons)**:
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\antigravity-wallpaper\apply-shortcut.ps1"
+   ```
+   *(Automatically backs up and updates existing Desktop / Start Menu / pinned Taskbar shortcuts; only pass `-Dedicated` if the user explicitly asks for a separate desktop icon.)*
+6. **Never self-terminate or block on GUI**: Do **not** run `launch.vbs`, `install-shortcut.vbs`, `launch.ps1`, `npm start`, or kill `Antigravity.exe`. Finish by telling the user to **close and reopen Antigravity normally**.
+
+</details>
+
+### Option B: Manual Download & Double-Click Setup
+
+#### 1. Check Node.js 22+
 Open PowerShell and run:
 ```powershell
 node -v
 ```
-Make sure it outputs `v22.x.x` or higher (if not, install the latest LTS from [nodejs.org](https://nodejs.org/)).
+Make sure it outputs `v22.x.x` or higher (if not, install the latest LTS from [nodejs.org](https://nodejs.org/), or extract portable Node 22 into `tools\node\`).
 
-### 2. Clone (or download ZIP)
+#### 2. Clone (or download ZIP)
 ```powershell
 git clone https://github.com/memory-echo/antigravity-wallpaper.git
 cd antigravity-wallpaper
 ```
 
-### 3. Try or install with zero terminal commands (double-click!)
-- **Just want to try it first?** Double-click **`launch.vbs`**.
-  - If Antigravity is already open in vanilla mode, a clean light-themed card will automatically offer a **one-click "Restart & Enable Wallpaper"** button — no manual hunting or guesswork!
-- **Bind a daily shortcut (recommended for lazy setup):** Double-click **`install-shortcut.vbs`**!
-  - A sleek guided card lets you pick **Create Dedicated Shortcut (Recommended)** (`Antigravity (Wallpaper).lnk`, never overwritten by official updates) or **Replace Original Desktop Shortcut** (auto-backed up to `backup/`), then launches Antigravity immediately.
+#### 3. Bind shortcuts with zero terminal commands (double-click!)
+- **Bind your existing shortcuts (recommended):** Double-click **`install-shortcut.vbs`**!
+  - Defaults to seamlessly updating your existing Antigravity shortcuts (Desktop, Start Menu, and pinned Taskbar icon — auto-backed up to `backup/`, zero extra desktop icons). Once done, **close and reopen Antigravity normally** and the floating wallpaper button will appear in the bottom-right corner.
+  - Prefer leaving the original shortcut untouched? Pick **Create Dedicated Shortcut** in the dialog (`Antigravity (Wallpaper).lnk`).
+- **Just want to try it once without touching shortcuts?** Double-click **`launch.vbs`**. If Antigravity is already open in vanilla mode, a light-themed card offers a one-click **"Restart & Enable Wallpaper"** button.
 
-*(Prefer CLI? You can also run `powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1` with optional `-IncludeStartMenu` or `-ShortcutPath` flags.)*
+*(Prefer CLI? Run `powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1` to update existing shortcuts in place, or add `-Dedicated` / `-ShortcutPath` for a separate shortcut.)*
 
-### 4. (Optional) Enable Scene Wallpaper Conversion
+#### 4. (Optional) Enable Scene Wallpaper Conversion
 If you own Steam **Wallpaper Engine** and want one-click **Scene** conversion, install FFmpeg once:
 ```powershell
 winget install Gyan.FFmpeg
@@ -149,7 +179,7 @@ Simply double-click **`restore-shortcut.vbs`** (or run `powershell -ExecutionPol
    - You **do not** need to open Steam or Wallpaper Engine beforehand — if Wallpaper Engine is not running, the script automatically launches `wallpaper64.exe` into your system tray (and leaves it in the tray afterward).
    - Video-backed multi-time-slot `.pkg` scenes extract losslessly in ~3 seconds **silently in the background with zero window popup**.
    - Real-time rendered 3D/effect scenes will **briefly pop up a standalone preview window** for ~12–20 seconds to capture frames. It **never changes your desktop wallpaper**; just avoid covering the preview window during those seconds. As soon as capture finishes, the window closes automatically and MP4 encoding finishes silently in the background.
-3. **After Antigravity updates ("Restart to apply update")**: The official updater relaunches plain `Antigravity.exe` without `--remote-debugging-port=9222`, so the wallpaper temporarily won't show on that one relaunch. Just close Antigravity once and reopen it from your wallpaper shortcut (using **Create Dedicated Shortcut** above guarantees updates never reset your shortcut).
+3. **After Antigravity updates ("Restart to apply update")**: The official updater relaunches plain `Antigravity.exe` without `--remote-debugging-port=9222`, so the wallpaper temporarily won't show on that one relaunch. Just close Antigravity once and reopen it normally (if an official installer ever resets your original shortcut, simply re-run `apply-shortcut.ps1` or `install-shortcut.vbs` once).
 4. **DIY Splash Screen is OFF by default**: New installs start cleanly with zero startup popups. Turn it on anytime in the **Splash** tab; after your first normal launch, your actual window bounds (`physicalBounds`) are saved automatically for accurate single- and multi-monitor alignment.
 5. **Custom paths & ports**: If `Antigravity.exe` or Steam Workshop isn't auto-detected, or ports `9222` / `17823` conflict with another app, simply edit `config.json` (see [`config.example.json`](config.example.json)).
 
@@ -191,6 +221,7 @@ Open the floating panel → **Custom** tab → click **Folder** (or open `custom
 
 ```text
 antigravity-wallpaper/
+├── AGENTS.md                # AI Agent non-interactive install & maintenance guide
 ├── launch.vbs               # Double-click launcher (no console flash)
 ├── install-shortcut.vbs     # Double-click GUI shortcut installer (zero terminal)
 ├── restore-shortcut.vbs     # Double-click GUI shortcut restorer
@@ -217,9 +248,9 @@ antigravity-wallpaper/
 ### Why did the wallpaper disappear after clicking "Restart to apply update" in Antigravity?
 Nothing was broken or deleted. When Antigravity's built-in updater finishes, it relaunches plain `Antigravity.exe` **without** the `--remote-debugging-port=9222` flag (and without starting `server.mjs`). Simply close Antigravity once and reopen it from your wallpaper shortcut.
 
-> **Tip**: If an Antigravity update resets your default `Antigravity.lnk` shortcut, re-run `apply-shortcut.ps1` once — or bind to a separate shortcut name that the official updater will never overwrite:
+> **Tip**: If an Antigravity update resets your default `Antigravity.lnk` shortcut, re-run `apply-shortcut.ps1` (or double-click `install-shortcut.vbs`) once — or pass `-Dedicated` to create a separate shortcut name that the official updater will never overwrite:
 > ```powershell
-> powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1 -ShortcutPath "$env:USERPROFILE\Desktop\Antigravity (Wallpaper).lnk"
+> powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1 -Dedicated
 > ```
 
 ### Do I need Wallpaper Engine or FFmpeg to use this?

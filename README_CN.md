@@ -106,32 +106,61 @@
 
 ---
 
-## 保姆级上手教程
+## 快速上手
 
-### 第 1 步：确认已安装 Node.js 22+
+### 方式 A：直接发给 Antigravity 让 Agent 自动安装（最省心）
+
+如果你正在使用 Windows 版 Antigravity 桌面应用，**不需要额外安装 Antigravity CLI**，甚至电脑上没装 `git` 或 `Node.js` 也没关系——直接把下面这句话发给 Antigravity 聊天框即可：
+
+```text
+帮我安装这个项目：https://github.com/memory-echo/antigravity-wallpaper
+```
+
+Agent 会自动把项目装到固定目录、处理好运行环境并无感接管你现有的 Antigravity 快捷方式（自动留备份，不新增多余图标）。装完后你只需**关掉当前 Antigravity，像平时一样重新打开**，右下角就会出现悬浮壁纸按钮。
+
+<details>
+<summary><b>🤖 给 AI Agent 的自动安装规范（请严格遵守，完整版见 <code>AGENTS.md</code>）</b></summary>
+
+1. **确认系统**：仅支持 Windows 10/11（非 Windows 请告知用户并停止）。
+2. **固定持久化安装目录**：默认安装到 `%LOCALAPPDATA%\antigravity-wallpaper`（若用户另行指定则按指定路径；**切勿** clone 到临时目录或用户当前无关的项目目录）。
+   - 系统有 `git`：`git clone`（已存在则 `git pull --ff-only`）。
+   - 系统无 `git`：用 PowerShell `Invoke-WebRequest` 下载 `https://github.com/memory-echo/antigravity-wallpaper/archive/refs/heads/main.zip` 并 `Expand-Archive` 解压覆盖代码（保留已有 `config.json`、`custom-wallpapers/`、`splash/`、`backup/`、`tools/`）。
+3. **确保 Node.js 22+**：若未安装或低于 v22，优先征得用户同意用 `winget install -e --id OpenJS.NodeJS.LTS` 安装；若无 `winget` 或权限受限，可下载官方 Node 22 LTS Windows x64 zip 解压到 `<安装目录>\tools\node\`（`launch.ps1` 会自动识别 `tools\node\node.exe`，免管理员权限）。
+4. **无需 `npm install`**（零外部依赖）；可选运行 `npm run check` 做语法校验。
+5. **无感绑定现有快捷方式（非交互、不新增多余图标）**：
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\antigravity-wallpaper\apply-shortcut.ps1"
+   ```
+   *(自动备份并更新现有的桌面 / 开始菜单 / 任务栏快捷方式；仅当用户明确要求单独图标时再加 `-Dedicated`。)*
+6. **严禁自杀与阻塞弹窗**：安装过程中**禁止**运行 `launch.vbs`、`install-shortcut.vbs`、`launch.ps1`、`npm start`，也**禁止**结束 `Antigravity.exe` 进程。绑定完成后直接提示用户**手动关闭并重新打开 Antigravity** 即可生效。
+
+</details>
+
+### 方式 B：手动下载并双击安装
+
+#### 第 1 步：确认已安装 Node.js 22+
 打开 PowerShell 或命令提示符，输入：
 ```powershell
 node -v
 ```
-只要显示 `v22.x.x` 或更高版本即可（如果没有，前往 [nodejs.org](https://nodejs.org/) 下载安装最新 LTS 版本）。
+只要显示 `v22.x.x` 或更高版本即可（如果没有，前往 [nodejs.org](https://nodejs.org/) 下载安装最新 LTS 版本，或将便携版 Node 22 解压到项目的 `tools\node\` 目录）。
 
-### 第 2 步：下载项目
+#### 第 2 步：下载项目
 ```powershell
 git clone https://github.com/memory-echo/antigravity-wallpaper.git
 cd antigravity-wallpaper
 ```
 *(不熟悉 Git 也可以在仓库页面右上角点击 `Code` → `Download ZIP` 解压到任意英文路径文件夹。)*
 
-### 第 3 步：零命令行双击上手（懒人直达！）
-- **只想先尝鲜体验**：直接双击 **`launch.vbs`**。
-  - 如果你当时正开着原版 Antigravity，启动器会自动弹出极简提示卡片，点一下 **「一键重启并启用壁纸」** 即可自动衔接，不用手动关软件！
-  - 打开后点击右下角的 **悬浮壁纸按钮**，即可挑壁纸、实时拖动滑块调校毛玻璃透明度与模糊度。
-- **一键绑定桌面图标（强烈推荐）**：直接双击 **`install-shortcut.vbs`**！
-  - 会弹出引导卡片，任选 **「创建独立快捷方式（推荐）」**（生成桌面 `Antigravity (Wallpaper)` 图标，Antigravity 官方更新永远不会覆盖它）或 **「替换原桌面快捷方式」**（自动备份原图标到 `backup/`），绑完点一下即可立即启动。
+#### 第 3 步：零命令行双击上手
+- **一键绑定快捷方式（推荐）**：直接双击 **`install-shortcut.vbs`**！
+  - 默认直接**接管你现有的 Antigravity 快捷方式**（桌面 / 开始菜单 / 任务栏固定图标，不新增多余图标，原快捷方式自动备份到 `backup/`）。绑定完成后，**关闭并像平时一样重新打开 Antigravity** 即可看到右下角悬浮壁纸按钮！
+  - 如不希望改动原版图标，也可以在卡片中选择 **「创建独立快捷方式」**（生成桌面 `Antigravity (Wallpaper)` 图标）。
+- **只想临时尝鲜不改快捷方式**：直接双击 **`launch.vbs`**（如果正开着原版 Antigravity，会自动弹出提示卡片支持一键重启启用）。
 
-*(习惯命令行的同学也可以运行 `powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1`，支持 `-IncludeStartMenu` 与 `-ShortcutPath` 参数。)*
+*(习惯命令行的同学也可以运行 `powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1` 直接无感接管，或加 `-Dedicated` / `-ShortcutPath` 创建独立快捷方式。)*
 
-### 第 4 步：（可选）解锁 Wallpaper Engine 场景壁纸一键转换
+#### 第 4 步：（可选）解锁 Wallpaper Engine 场景壁纸一键转换
 如果你安装了 Steam **Wallpaper Engine**，只需一行命令安装 FFmpeg 即可解锁场景壁纸转换：
 ```powershell
 winget install Gyan.FFmpeg
@@ -151,7 +180,7 @@ winget install Gyan.FFmpeg
    - **无需提前手动开 Steam 或 Wallpaper Engine**：脚本会自动检测，如果 WE 未运行会自动帮你拉起到系统托盘（录完保留在托盘，方便后续使用）。
    - 如果该场景是内置多时段视频的 `.pkg` 壁纸，会走**约 3 秒纯后台无损直出通道，全程不弹任何窗口**。
    - 如果是实时 3D/特效渲染场景，点击录制后会**短暂弹出一个独立预览窗录制约 12～20 秒**（**绝不改动你的桌面壁纸**）。录制这十几秒期间请暂勿用其他窗口遮挡预览窗；抓帧一结束预览窗会**立刻自动关闭**，后续 MP4 无缝合成全程在后台静默完成。
-3. **Antigravity 官方点「重启以应用更新」后壁纸暂时没出现**：这是正常现象——官方更新器自动重开的是不带 `--remote-debugging-port=9222` 的裸程序。只需关闭一次，再从你的壁纸快捷方式点开即可立刻恢复（推荐使用「创建独立快捷方式」可彻底防止更新器重置图标）。
+3. **Antigravity 官方点「重启以应用更新」后壁纸暂时没出现**：这是正常现象——官方更新器自动重开的是不带 `--remote-debugging-port=9222` 的裸程序。只需关闭一次再像平时一样打开即可立刻恢复（若某次大版本更新顺带重置了原版快捷方式，重新运行一次 `apply-shortcut.ps1` 或双击 `install-shortcut.vbs` 即可）。
 4. **DIY 开机动画默认关闭**：新用户开箱即用零启动弹窗打扰；有兴趣时在面板「开机」页自行开启即可。开启后，首次正常打开 Antigravity 会自动记录你的真实窗口位置，下次冷启动即可在单屏或多屏下精准对齐。
 5. **自定义路径与端口**：如果你的 `Antigravity.exe` 或 Steam 创意工坊装在非常规位置，或本机 `9222` / `17823` 端口被其他工具占用，只需修改本机生成的 `config.json`（字段说明见 [`config.example.json`](config.example.json)）。
 
@@ -193,6 +222,7 @@ winget install Gyan.FFmpeg
 
 ```text
 antigravity-wallpaper/
+├── AGENTS.md                # AI Agent 自动安装与维护规范（支持无 Git / 无全局 Node 兜底）
 ├── launch.vbs               # 双击直接启动（无黑框）
 ├── install-shortcut.vbs     # 双击图形化一键绑定快捷方式（零命令行）
 ├── restore-shortcut.vbs     # 双击图形化一键还原快捷方式
@@ -219,9 +249,9 @@ antigravity-wallpaper/
 ### 为什么点完 Antigravity 右上角「重启以应用更新」后，壁纸暂时没了？
 并不是插件坏了或配置丢失。Antigravity 官方更新器完成更新后，会自动直接裸启动新版 `Antigravity.exe`，**不会带上 `--remote-debugging-port=9222` 参数，也不会拉起 `server.mjs`**。只需关闭一次 Antigravity，再从你的壁纸快捷方式重新打开，壁纸与全部参数就会立刻恢复。
 
-> **小技巧**：如果官方更新顺带把桌面默认的 `Antigravity.lnk` 重置回了原版指向，只需再运行一次 `apply-shortcut.ps1`；或者直接创建一个独立名字的快捷方式，官方更新器永远不会覆盖它：
+> **小技巧**：如果官方更新顺带把桌面默认的 `Antigravity.lnk` 重置回了原版指向，只需再运行一次 `apply-shortcut.ps1`（或双击 `install-shortcut.vbs`）；如果你希望彻底避免官方更新重置图标，也可以用 `-Dedicated` 创建一个独立快捷方式：
 > ```powershell
-> powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1 -ShortcutPath "$env:USERPROFILE\Desktop\Antigravity (Wallpaper).lnk"
+> powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1 -Dedicated
 > ```
 
 ### 必须安装 Wallpaper Engine 或 FFmpeg 才能用吗？

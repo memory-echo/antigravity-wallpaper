@@ -78,7 +78,15 @@ function Resolve-NodeExe {
 
   $nodeCmd = Get-Command 'node.exe' -ErrorAction SilentlyContinue
   if ($nodeCmd -and $nodeCmd.Source) { & $add $nodeCmd.Source }
+  $toolsNodeDir = Join-Path $root 'tools\node'
+  & $add (Join-Path $toolsNodeDir 'node.exe')
+  if (Test-Path -LiteralPath $toolsNodeDir) {
+    Get-ChildItem -LiteralPath $toolsNodeDir -Directory -ErrorAction SilentlyContinue |
+      Sort-Object Name -Descending |
+      ForEach-Object { & $add (Join-Path $_.FullName 'node.exe') }
+  }
   if ($env:NVM_SYMLINK) { & $add (Join-Path $env:NVM_SYMLINK 'node.exe') }
+  if ($env:LOCALAPPDATA) { & $add (Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node.exe') }
   if ($env:ProgramFiles) { & $add (Join-Path $env:ProgramFiles 'nodejs\node.exe') }
   if (${env:ProgramFiles(x86)}) { & $add (Join-Path ${env:ProgramFiles(x86)} 'nodejs\node.exe') }
   if ($env:USERPROFILE) {
