@@ -208,6 +208,7 @@ winget install Gyan.FFmpeg
 - `antigravityExe`：自定义 `Antigravity.exe` 路径（留空则自动探测）
 - `workshopDir`：自定义 Steam 创意工坊 `431960` 目录路径（留空则自动跨盘符探测全部 Steam 库）
 - `cdpPort` / `serverPort`：若本地 `9222` 或 `17823` 端口冲突，可自行修改
+- `checkUpdates`：默认 `true`，在后台静默检查 GitHub Releases 并在面板顶部给出可忽略的新版本提示条；设为 `false` 可完全关闭检查
 
 ---
 
@@ -216,7 +217,7 @@ winget install Gyan.FFmpeg
 - **仅限本机回环 & 严格 CDP 隔离**：本地服务（`127.0.0.1:17823`）与 Antigravity 的 CDP 端口（`--remote-debugging-address=127.0.0.1`）均严格绑定 `127.0.0.1`；注入前会校验 `/json/version` 防止误注入 Chrome / Cursor 等共用调试端口的软件，并自动拦截外部 `http/https` 内置网页与登录弹窗，绝不向外部网页注入脚本或 Token。
 - **全接口每次启动随机 Token 鉴权**：`server.mjs` 每次启动都会生成 48 位随机 `X-Agy-Token`，仅通过本机 CDP 注入给 Antigravity 页面持有；除极简 `/api/health` 与 `/api/ready` 外，所有读取配置/壁纸列表、修改配置、媒体流、打开目录与录屏接口均强制校验该 Token，防止外部网页静默读取本机壁纸列表或配置。
 - **白名单媒体读取 & 零垃圾残留**：所有文件接口仅放行已扫描注册的壁纸 ID，并配合跨平台大小写感知的 `isInsideDir()` 严格防范目录穿越；录制中断或异常崩溃重启均会自动清扫临时文件并限制日志体积。
-- **零遥测**：100% 本地运行，不上传任何用户数据。
+- **零遥测**：不收集、不上传任何用户数据。唯一可选外连是只读查询 GitHub `releases/latest` 用于新版本提醒（每 12 小时缓存一次、断网静默跳过，可在 `config.json` 中设 `"checkUpdates": false` 彻底关闭）。
 
 ---
 

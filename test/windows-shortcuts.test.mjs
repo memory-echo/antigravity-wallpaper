@@ -13,7 +13,7 @@ const windows = { skip: process.platform !== 'win32' };
 
 async function setup(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'agy test 空格 '));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   await mkdir(path.join(root, 'lib'));
   for (const file of ['launch.vbs', 'launch.ps1', 'apply-shortcut.ps1', 'restore-shortcut.ps1', 'lib/windows-shortcuts.ps1']) {
     await copyFile(path.join(repo, file), path.join(root, file));

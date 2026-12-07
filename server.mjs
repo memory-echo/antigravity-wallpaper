@@ -25,6 +25,7 @@ import {
   isBlockedByContentFilter,
   saveSceneRating,
 } from './lib/wallpaper-scanner.mjs';
+import { createUpdateChecker } from './lib/update-checker.mjs';
 
 if (typeof globalThis.WebSocket !== 'function') {
   console.error('antigravity-wallpaper requires Node.js 22+ (native WebSocket support).');
@@ -32,11 +33,20 @@ if (typeof globalThis.WebSocket !== 'function') {
 }
 
 const API_TOKEN = crypto.randomBytes(24).toString('hex');
-const INJECT_VERSION = 11;
+const INJECT_VERSION = 12;
 const CLIENT_SESSION = crypto.randomUUID();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const APP_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.2.0';
+  } catch {
+    return '1.2.0';
+  }
+})();
+const updateChecker = createUpdateChecker({ currentVersion: APP_VERSION });
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
 const CLIENT_INJECT_PATH = path.join(__dirname, 'client-inject.js');
@@ -154,6 +164,8 @@ const DEFAULT_CONFIG = {
   serverPort: 17823,
   workshopDir: '',
   antigravityExe: '',
+  checkUpdates: true,
+  dismissedUpdateVersion: '',
 };
 
 const ALLOWED_CONFIG_KEYS = new Set([
@@ -179,6 +191,8 @@ const ALLOWED_CONFIG_KEYS = new Set([
   'buttonPos',
   'windowBounds',
   'physicalBounds',
+  'checkUpdates',
+  'dismissedUpdateVersion',
 ]);
 
 const SPLASH_VIDEO_EXTS = new Set(['.mp4', '.wmv', '.mov']);
@@ -294,6 +308,8 @@ function sanitizeConfig(cfg) {
   }
   out.workshopDir = typeof out.workshopDir === 'string' ? out.workshopDir.trim() : '';
   out.antigravityExe = typeof out.antigravityExe === 'string' ? out.antigravityExe.trim() : '';
+  out.checkUpdates = out.checkUpdates === undefined ? true : Boolean(out.checkUpdates);
+  out.dismissedUpdateVersion = typeof out.dismissedUpdateVersion === 'string' ? out.dismissedUpdateVersion.trim().slice(0, 40) : '';
   out.cdpPort = Number.isInteger(Number(out.cdpPort)) ? Number(out.cdpPort) : 9222;
   out.serverPort = cliPort && Number.isInteger(cliPort) ? cliPort : (Number.isInteger(Number(out.serverPort)) ? Number(out.serverPort) : 17823);
   return out;
@@ -691,7 +707,7 @@ class CdpSession {
         await this.send('Runtime.enable');
         await this.send('Page.setBypassCSP', { enabled: true });
         const clientSrc = await fsp.readFile(CLIENT_INJECT_PATH, 'utf8');
-        const boot = { serverUrl: `http://127.0.0.1:${config.serverPort}`, apiToken: API_TOKEN, session: CLIENT_SESSION, config };
+        const boot = { serverUrl: `http://127.0.0.1:${config.serverPort}`, apiToken: API_TOKEN, session: CLIENT_SESSION, version: APP_VERSION, config };
         // Bind only the currently verified top-level document, with fresh settings on each navigation.
         const payload = `if (window === window.top && location.href === ${JSON.stringify(this.url)}) {
           window.__AGY_WP_BOOTSTRAP__ = ${JSON.stringify(boot)};
@@ -1211,7 +1227,7 @@ const server = http.createServer(async (req, res) => {
 
     // Public minimal health & readiness checks (used by launch.ps1 & splash.ps1)
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, app: 'antigravity-wallpaper', pid: process.pid, version: '1.1.0' });
+      return sendJson(res, 200, { ok: true, app: 'antigravity-wallpaper', pid: process.pid, version: APP_VERSION });
     }
 
     if (req.method === 'GET' && pathname === '/api/ready') {
@@ -1294,6 +1310,15 @@ const server = http.createServer(async (req, res) => {
       }
       const info = await scanSplash();
       return sendJson(res, 200, info);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/update') {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
+      const force = reqUrl.searchParams.get('force') === '1';
+      const info = await updateChecker.check({ enabled: config.checkUpdates !== false, force });
+      return sendJson(res, 200, { ok: true, ...info });
     }
 
     if (req.method === 'POST' && pathname === '/api/splash/preview') {
@@ -1516,5 +1541,10 @@ await trimLogIfOversized(LOG_PATH);
 server.listen(config.serverPort, '127.0.0.1', () => {
   cleanupOrphanTempFiles().catch(err => logError(err.message));
   scanWallpapers(false).catch(err => logError(`Initial wallpaper scan failed: ${err.message}`));
+  if (config.checkUpdates !== false) {
+    setTimeout(() => {
+      updateChecker.check({ enabled: config.checkUpdates !== false }).catch(() => {});
+    }, 3000).unref();
+  }
   startLoops();
 });

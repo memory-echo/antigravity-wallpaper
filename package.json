@@ -1,6 +1,6 @@
 {
   "name": "antigravity-wallpaper",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "description": "Non-invasive dynamic wallpaper, adaptive frosted-glass theme (Light & Dark), and optional DIY parallel splash companion for Antigravity (Windows).",
   "author": "memory-echo",
@@ -13,7 +13,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --check server.mjs && node --check client-inject.js && node --check lib/steam-vdf.mjs && node --check lib/security.mjs && node --check lib/wallpaper-scanner.mjs",
+    "check": "node --check server.mjs && node --check client-inject.js && node --check lib/steam-vdf.mjs && node --check lib/security.mjs && node --check lib/wallpaper-scanner.mjs && node --check lib/update-checker.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "repository": {

@@ -207,6 +207,7 @@ The sensitive-content filter also covers converted Scenes and their thumbnails. 
 - `antigravityExe`: custom path to `Antigravity.exe` (leave empty for auto-detection)
 - `workshopDir`: custom Steam Workshop `431960` folder path (leave empty for auto-detection across all Steam libraries)
 - `cdpPort` / `serverPort`: customize local ports if `9222` or `17823` conflicts with another tool
+- `checkUpdates`: `true` (default) to silently check GitHub Releases for newer versions and show a dismissible banner inside the panel; set `false` to disable completely
 
 ---
 
@@ -215,7 +216,7 @@ The sensitive-content filter also covers converted Scenes and their thumbnails. 
 - **Loopback-only binding & strict CDP isolation**: Both the HTTP helper (`127.0.0.1:17823`) and Antigravity's CDP flag (`--remote-debugging-address=127.0.0.1`) bind strictly to localhost; `/json/version` is verified so other browsers/IDEs sharing port `9222` are never injected, and external `http/https` webviews or OAuth popups are blocked from receiving scripts or tokens.
 - **Full Per-Launch API Token Auth**: Every time `server.mjs` starts, it generates a random 48-char hex `X-Agy-Token` passed exclusively to the injected Antigravity UI via local CDP. Aside from minimal `/api/health` and `/api/ready`, all config, wallpaper listing, media streaming, and mutating endpoints enforce this token to prevent arbitrary websites from reading local wallpaper lists or settings.
 - **Whitelisted media serving & zero temp residue**: File endpoints serve only registered wallpaper IDs verified with cross-platform case-aware `isInsideDir()` path-traversal protection; recording cancellations and startup self-healing automatically clean up all temporary files and cap log sizes.
-- **Zero telemetry**: Everything runs 100% locally on your machine.
+- **Zero telemetry**: Everything runs locally with zero user data uploaded. The only optional outbound request is a read-only GitHub `releases/latest` check (cached for 12 hours, silently skipped offline, and can be disabled via `"checkUpdates": false` in `config.json`).
 
 ---
 

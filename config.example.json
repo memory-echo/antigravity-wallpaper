@@ -27,5 +27,7 @@
   "cdpPort": 9222,
   "serverPort": 17823,
   "workshopDir": "",
-  "antigravityExe": ""
+  "antigravityExe": "",
+  "checkUpdates": true,
+  "dismissedUpdateVersion": ""
 }

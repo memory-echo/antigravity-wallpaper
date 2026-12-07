@@ -35,6 +35,12 @@ async function exercisePanel() {
     check(!surface.hasAttribute('data-agy-zone'), 'host color change is respected');
     button('triggerBtn').click();
     check(button('triggerBtn').getAttribute('aria-expanded') === 'true', 'keyboard-compatible panel activation');
+    check(button('triggerBtn').classList.contains('has-update'), 'update dot shown when newer release exists');
+    check(button('updateBanner').classList.contains('show') && button('updateBanner').textContent.includes('v1.3.0'), 'update banner shows newer version');
+    button('dismissUpdateBtn').click();
+    await wait(60);
+    check(!button('updateBanner').classList.contains('show') && !button('triggerBtn').classList.contains('has-update'), 'dismissing update clears banner and dot');
+    check(window.fixtureLastConfigPatch?.dismissedUpdateVersion === '1.3.0', 'dismissed version persisted');
     check(button('enableSwitch').getAttribute('role') === 'switch' && button('enableSwitch').getAttribute('aria-checked') === 'true', 'enable switch aria-checked');
     check(button('hideAdultSwitch').getAttribute('role') === 'switch', 'hideAdult switch role');
     check(shadow.querySelector('.card-select')?.tagName === 'BUTTON', 'keyboard-compatible card');
@@ -102,8 +108,10 @@ test('wallpaper panel uses current settings, stable surfaces and actionable empt
     "  let body = {};",
     "  if (endpoint.endsWith('/api/config')) {",
     "    if (init.method === 'POST' && window.fixtureFailConfigPost) return new Response('fail', { status: 500 });",
+    "    if (init.method === 'POST' && init.body) window.fixtureLastConfigPatch = JSON.parse(init.body);",
     "    body = {selectedId:'photo', enabled:true, themeMode:'light'};",
     "  }",
+    "  if (endpoint.endsWith('/api/update')) body = {ok:true, currentVersion:'1.2.0', latestVersion:'1.3.0', hasUpdate:true, releaseUrl:'https://github.com/memory-echo/antigravity-wallpaper/releases/tag/v1.3.0'};",
     "  if (endpoint.endsWith('/api/wallpapers')) body = {items:window.fixtureItems, hiddenItems:[], counts:{}};",
     "  if (endpoint.endsWith('/api/open-folder')) window.fixtureOpenedFolder = JSON.parse(init.body).target;",
     "  return new Response(JSON.stringify(body));",

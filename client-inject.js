@@ -2,7 +2,8 @@
   const boot = window.__AGY_WP_BOOTSTRAP__ || {};
   const SERVER_URL = boot.serverUrl || 'http://127.0.0.1:17823';
   const API_TOKEN = boot.apiToken || '';
-  const INJECT_VERSION = 11;
+  const APP_VERSION = boot.version || '1.2.0';
+  const INJECT_VERSION = 12;
 
   function apiHeaders(extra = {}) {
     return API_TOKEN ? { 'X-Agy-Token': API_TOKEN, ...extra } : { ...extra };
@@ -55,6 +56,8 @@
     splashFile: '',
     buttonPos: { right: 18, bottom: 18 },
     workshopDir: '',
+    checkUpdates: true,
+    dismissedUpdateVersion: '',
   };
 
   let state = {
@@ -63,6 +66,7 @@
     libraryLoaded: false,
     libraryError: false,
     saveError: false,
+    updateInfo: null,
     hiddenWallpapers: [],
     counts: { total: 0, video: 0, web: 0, custom: 0, scene: 0, hiddenAdult: 0, hiddenByUser: 0, hideAdult: true },
     scanInfo: null,
@@ -1105,6 +1109,22 @@
     }
   }
 
+  async function checkAppUpdate() {
+    if (state.config.checkUpdates === false) return;
+    try {
+      const res = await fetch(`${SERVER_URL}/api/update`, {
+        headers: apiHeaders(),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (disposed || !data || !data.ok) return;
+      state.updateInfo = data;
+      renderUpdateBanner();
+    } catch {
+      // offline or transient failure: stay silent
+    }
+  }
+
   async function pollSceneStatus() {
     try {
       const res = await fetch(`${SERVER_URL}/api/scene/status`, {
@@ -1267,6 +1287,21 @@
         .trigger.active {
           color: #2563eb;
           border-color: rgba(37, 99, 235, 0.28);
+        }
+        .trigger.has-update::after {
+          content: '';
+          position: absolute;
+          top: 4px;
+          right: 4px;
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: #2563eb;
+          box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9);
+        }
+        .trigger.dark.has-update::after {
+          background: #60a5fa;
+          box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.9);
         }
 
         .panel {
@@ -2083,6 +2118,72 @@
           background: rgba(37, 99, 235, 0.88);
           color: #ffffff;
         }
+        .update-banner {
+          display: none;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 7px 10px;
+          border-radius: 10px;
+          background: rgba(239, 246, 255, 0.9);
+          border: 1px solid rgba(59, 130, 246, 0.24);
+          color: #1e40af;
+          font-size: 11px;
+          line-height: 1.4;
+        }
+        .update-banner.show { display: flex; }
+        .update-banner-text {
+          display: flex;
+          flex-direction: column;
+          gap: 1px;
+          min-width: 0;
+        }
+        .update-banner-text strong { font-size: 11.5px; font-weight: 600; }
+        .update-banner-actions {
+          display: flex;
+          align-items: center;
+          gap: 5px;
+          flex-shrink: 0;
+        }
+        .update-link {
+          display: inline-flex;
+          align-items: center;
+          height: 24px;
+          padding: 0 7px;
+          border-radius: 7px;
+          border: 1px solid rgba(37, 99, 235, 0.22);
+          background: rgba(255, 255, 255, 0.85);
+          color: #1d4ed8;
+          font-size: 11px;
+          text-decoration: none;
+          cursor: pointer;
+        }
+        .update-link:hover { background: #ffffff; border-color: rgba(37, 99, 235, 0.42); }
+        .update-dismiss {
+          width: 22px;
+          height: 22px;
+          border: none;
+          border-radius: 6px;
+          background: transparent;
+          color: inherit;
+          opacity: 0.7;
+          cursor: pointer;
+          font-size: 14px;
+          line-height: 1;
+          padding: 0;
+        }
+        .update-dismiss:hover { opacity: 1; background: rgba(37, 99, 235, 0.1); }
+        .panel.dark .update-banner {
+          background: rgba(30, 58, 138, 0.36);
+          border-color: rgba(96, 165, 250, 0.32);
+          color: #bfdbfe;
+        }
+        .panel.dark .update-link {
+          background: rgba(15, 23, 42, 0.72);
+          border-color: rgba(96, 165, 250, 0.3);
+          color: #93c5fd;
+        }
+        .panel.dark .update-link:hover { background: rgba(30, 41, 59, 0.92); }
         .card.hidden-card:hover .card-badge.restore {
           background: rgba(22, 163, 74, 0.94);
         }
@@ -2149,6 +2250,7 @@
             </div>
             <button class="switch" id="hideAdultSwitch" type="button" role="switch" aria-checked="true" aria-label="隐藏成人或敏感内容" title="切换是否隐藏 Mature / Questionable 内容"></button>
           </div>
+          <div class="update-banner" id="updateBanner"></div>
           <div class="rec-banner" id="recBanner"></div>
           <div class="timevar-bar" id="timevarBar"></div>
         </div>
@@ -2223,6 +2325,7 @@
       filterRow: shadow.getElementById('filterRow'),
       adultBadge: shadow.getElementById('adultBadge'),
       hideAdultSwitch: shadow.getElementById('hideAdultSwitch'),
+      updateBanner: shadow.getElementById('updateBanner'),
       recBanner: shadow.getElementById('recBanner'),
       timevarBar: shadow.getElementById('timevarBar'),
       searchInput: shadow.getElementById('searchInput'),
@@ -2474,6 +2577,7 @@
       loadWallpapers(false);
       if (state.activeTab === 'splash') loadSplash();
       pollSceneStatus();
+      checkAppUpdate();
     }
   }
 
@@ -2536,6 +2640,80 @@
     }
     renderScopeBar();
     renderTimevarBar();
+    renderUpdateBanner();
+  }
+
+  async function copyUpdatePrompt(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+
+  function renderUpdateBanner() {
+    if (!refs.updateBanner || !refs.triggerBtn) return;
+    const u = state.updateInfo;
+    const latest = u && typeof u.latestVersion === 'string' ? u.latestVersion : '';
+    const shouldShow = Boolean(
+      state.config.checkUpdates !== false &&
+      u &&
+      u.hasUpdate &&
+      latest &&
+      latest !== (state.config.dismissedUpdateVersion || '')
+    );
+    refs.triggerBtn.classList.toggle('has-update', shouldShow);
+    refs.updateBanner.classList.toggle('show', shouldShow);
+    if (!shouldShow) {
+      refs.updateBanner.innerHTML = '';
+      return;
+    }
+    const curVer = u.currentVersion || APP_VERSION;
+    const safeUrl = (typeof u.releaseUrl === 'string' && u.releaseUrl.startsWith('https://github.com/memory-echo/antigravity-wallpaper/'))
+      ? u.releaseUrl
+      : 'https://github.com/memory-echo/antigravity-wallpaper/releases/latest';
+    refs.updateBanner.innerHTML = `
+      <div class="update-banner-text">
+        <strong>发现新版本 v${escapeHtml(latest)}</strong>
+        <span>当前 v${escapeHtml(curVer)} · 修复与优化已发布</span>
+      </div>
+      <div class="update-banner-actions">
+        <button class="update-link" id="copyUpdateBtn" type="button" title="复制给 AI Agent 一键无损更新">复制更新指令</button>
+        <a class="update-link" id="viewReleaseLink" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">查看</a>
+        <button class="update-dismiss" id="dismissUpdateBtn" type="button" aria-label="忽略此版本更新提示" title="忽略此版本">×</button>
+      </div>
+    `;
+    const copyBtn = shadow.getElementById('copyUpdateBtn');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        const promptText = `帮我把本机的 antigravity-wallpaper 更新到最新版 v${latest}（按仓库 AGENTS.md 流程无损更新）`;
+        const ok = await copyUpdatePrompt(promptText);
+        copyBtn.textContent = ok ? '已复制，发给 AI' : '请查看发布页';
+        setTimeout(() => {
+          if (!disposed && copyBtn.isConnected) copyBtn.textContent = '复制更新指令';
+        }, 2200);
+      });
+    }
+    const dismissBtn = shadow.getElementById('dismissUpdateBtn');
+    if (dismissBtn) {
+      dismissBtn.addEventListener('click', () => {
+        savePatch({ dismissedUpdateVersion: latest }, true);
+      });
+    }
   }
 
   function renderScopeBar() {
@@ -3122,6 +3300,7 @@
     startObserver();
     syncCurrentConfig();
     loadWallpapers(false);
+    checkAppUpdate();
     scheduleZoneTagging();
     if (!timevarClockTimer) {
       timevarClockTimer = setInterval(onTimevarClockTick, 60000);
