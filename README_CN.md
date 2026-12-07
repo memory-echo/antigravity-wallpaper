@@ -123,8 +123,8 @@ Agent 会自动把项目装到固定目录、处理好运行环境并无感接�
 
 1. **确认系统**：仅支持 Windows 10/11（非 Windows 请告知用户并停止）。
 2. **固定持久化安装目录**：默认安装到 `%LOCALAPPDATA%\antigravity-wallpaper`（若用户另行指定则按指定路径；**切勿** clone 到临时目录或用户当前无关的项目目录）。
-   - 系统有 `git`：`git clone`（已存在则 `git pull --ff-only`）。
-   - 系统无 `git`：用 PowerShell `Invoke-WebRequest` 下载 `https://github.com/memory-echo/antigravity-wallpaper/archive/refs/heads/main.zip` 并 `Expand-Archive` 解压覆盖代码（保留已有 `config.json`、`custom-wallpapers/`、`splash/`、`backup/`、`tools/`）。
+   - 已有 Git 检出目录用 `git pull --ff-only` 更新。已有 ZIP 安装继续用 ZIP 更新，即使现在已装 Git。
+   - 首次安装可在空目录运行 `git clone` 或解压 [main 分支 ZIP](https://github.com/memory-echo/antigravity-wallpaper/archive/refs/heads/main.zip) 内的项目文件。更新时保留 `config.json`、`custom-wallpapers/`、`splash/`、`backup/`、`tools/`。
 3. **确保 Node.js 22+**：若未安装或低于 v22，优先征得用户同意用 `winget install -e --id OpenJS.NodeJS.LTS` 安装；若无 `winget` 或权限受限，可下载官方 Node 22 LTS Windows x64 zip 解压到 `<安装目录>\tools\node\`（`launch.ps1` 会自动识别 `tools\node\node.exe`，免管理员权限）。
 4. **无需 `npm install`**（零外部依赖）；可选运行 `npm run check` 做语法校验。
 5. **无感绑定现有快捷方式（非交互、不新增多余图标）**：
@@ -150,7 +150,7 @@ node -v
 git clone https://github.com/memory-echo/antigravity-wallpaper.git
 cd antigravity-wallpaper
 ```
-*(不熟悉 Git 也可以在仓库页面右上角点击 `Code` → `Download ZIP` 解压到任意英文路径文件夹。)*
+*(不熟悉 Git 也可以在仓库页面右上角点击 `Code` → `Download ZIP` 解压到固定的项目文件夹。)*
 
 #### 第 3 步：零命令行双击上手
 - **一键绑定快捷方式（推荐）**：直接双击 **`install-shortcut.vbs`**！
@@ -169,7 +169,7 @@ winget install Gyan.FFmpeg
 
 ### 一键还原与卸载
 
-直接双击 **`restore-shortcut.vbs`**（或在命令行运行 `powershell -ExecutionPolicy Bypass -File .\restore-shortcut.ps1`）即可一键恢复原始快捷方式。随后删除 `antigravity-wallpaper` 文件夹即可彻底卸载，Antigravity 本体从未被修改。
+双击 **`restore-shortcut.vbs`**，或运行 `powershell -ExecutionPolicy Bypass -File .\restore-shortcut.ps1`。如果图标被占用或备份缺失，程序会列出待还原项，保留记录供下次重试。全部还原后，先备份要保留的壁纸、开机视频及个人配置，再删除项目目录。
 
 ---
 
@@ -198,6 +198,8 @@ winget install Gyan.FFmpeg
    - 如果文件夹为空，启用后会展示内置的极简浅色星芒动画。
    - 可点击 **「立即预览」** 随时看效果；开机播放期间点击鼠标或按 `Esc` / `Space` 可立即跳过。
    - 首次正常启动 Antigravity 后会自动记录你的真实窗口位置（`physicalBounds`），下次冷启动即可在单屏或多屏环境下精准贴合对齐。
+
+敏感内容过滤也适用于已转换的场景和缩略图。旧录制会从可用的创意工坊源项目补充分级。开启过滤时，来源分级无法确认的旧录制也会隐藏。
 
 ### 配置文件（`config.json`）
 首次调整设置时会自动生成本机 `config.json`（不纳入 Git 版本控制）。所有配置项可参考 [`config.example.json`](config.example.json)，支持以下高级自定义项：

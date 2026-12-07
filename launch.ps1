@@ -1,4 +1,6 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([ValidatePattern('^[a-zA-Z0-9_-]{1,80}$')][string]$ShortcutKey)
+
+$ErrorActionPreference = 'Stop'
 
 $root = $PSScriptRoot
 $configPath = Join-Path $root 'config.json'
@@ -25,36 +27,7 @@ function Show-NiceNotice {
   return 'close'
 }
 
-function Resolve-AntigravityExe {
-  param([string]$ConfiguredPath = '')
-
-  $candidates = New-Object System.Collections.Generic.List[string]
-  if (-not [string]::IsNullOrWhiteSpace($ConfiguredPath)) {
-    $candidates.Add($ConfiguredPath)
-  }
-  if ($env:LOCALAPPDATA) {
-    $candidates.Add((Join-Path $env:LOCALAPPDATA 'Programs\antigravity\Antigravity.exe'))
-    $candidates.Add((Join-Path $env:LOCALAPPDATA 'Programs\Antigravity\Antigravity.exe'))
-  }
-  if ($env:ProgramFiles) {
-    $candidates.Add((Join-Path $env:ProgramFiles 'Antigravity\Antigravity.exe'))
-  }
-  if (${env:ProgramFiles(x86)}) {
-    $candidates.Add((Join-Path ${env:ProgramFiles(x86)} 'Antigravity\Antigravity.exe'))
-  }
-
-  foreach ($p in $candidates) {
-    if ($p -and (Test-Path -LiteralPath $p)) {
-      return $p
-    }
-  }
-
-  $cmd = Get-Command 'Antigravity.exe' -ErrorAction SilentlyContinue
-  if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source)) {
-    return $cmd.Source
-  }
-  return $null
-}
+. (Join-Path $root 'lib\windows-shortcuts.ps1')
 
 function Get-NodeMajorVersion {
   param([string]$NodeExePath)
@@ -110,21 +83,31 @@ function Resolve-NodeExe {
   return $candidates[0]
 }
 
-function Test-LocalEndpoint {
-  param([string]$Url, [int]$TimeoutSec = 1)
+function Get-WallpaperServiceState {
   try {
-    $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec $TimeoutSec
-    return ($resp.StatusCode -eq 200)
+    $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$serverPort/api/health" -UseBasicParsing -TimeoutSec 1
   } catch {
-    return $false
+    if ($_.Exception.Response) { return 'foreign' }
+    return 'none'
   }
+  try {
+    $info = $resp.Content | ConvertFrom-Json
+    if ($info.ok -eq $true -and $info.pid -gt 0 -and
+        ($info.app -eq 'antigravity-wallpaper' -or (-not $info.app -and $info.version -eq '1.1.0'))) { return 'ready' }
+  } catch {}
+  return 'foreign'
 }
 
 function Get-CdpEndpointState {
   param([int]$Port, [int]$TimeoutSec = 1)
   try {
     $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/json/version" -UseBasicParsing -TimeoutSec $TimeoutSec
-    if ($resp.StatusCode -ne 200) { return 'none' }
+  } catch {
+    if ($_.Exception.Response) { return 'foreign' }
+    return 'none'
+  }
+  try {
+    if ($resp.StatusCode -ne 200) { return 'foreign' }
     $info = $resp.Content | ConvertFrom-Json
     $combined = "$($info.Browser) $($info.'User-Agent')"
     if ($combined -match '(?i)antigravity') { return 'antigravity' }
@@ -132,7 +115,7 @@ function Get-CdpEndpointState {
     if ($combined -match '(?i)\belectron/') { return 'antigravity' }
     return 'foreign'
   } catch {
-    return 'none'
+    return 'foreign'
   }
 }
 
@@ -152,130 +135,101 @@ if (Test-Path -LiteralPath $configPath) {
   }
 }
 
-$antigravityExe = Resolve-AntigravityExe -ConfiguredPath $configuredAgExe
-if (-not ($antigravityExe -and (Test-Path -LiteralPath $antigravityExe))) {
-  $choice = Show-NiceNotice `
-    -Title '未自动找到 Antigravity.exe' `
-    -Message '未能从默认安装目录探测到 Antigravity 主程序。' `
-    -Hint '你可以打开项目文件夹，编辑 config.json 并将 "antigravityExe" 设为你的 Antigravity.exe 完整路径后重试。' `
-    -PrimaryText '打开项目文件夹' `
-    -SecondaryText '关闭'
-  if ($choice -eq 'primary') {
-    Start-Process -FilePath 'explorer.exe' -ArgumentList @($root)
-  }
-  exit 0
-}
-
-# Check whether another app (e.g. Chrome/Cursor) is already occupying the configured CDP port
-$cdpState = Get-CdpEndpointState -Port $cdpPort -TimeoutSec 1
-if ($cdpState -eq 'foreign') {
-  $choice = Show-NiceNotice `
-    -Badge '端口冲突提示' `
-    -Title "本地调试端口 $cdpPort 已被其他程序占用" `
-    -Message '检测到其他浏览器或软件正在占用当前调试端口，为防止误注入其他应用，已暂停挂载。' `
-    -Hint '可关闭占用的调试窗口，或打开项目目录编辑 config.json 将 "cdpPort" 改为其他端口（如 9223）后重试。' `
-    -PrimaryText '打开项目文件夹' `
-    -SecondaryText '关闭'
-  if ($choice -eq 'primary') {
-    Start-Process -FilePath 'explorer.exe' -ArgumentList @($root)
-  }
-  exit 0
-}
-
-# Detect already-running vanilla Antigravity (running without local CDP port)
-$isAgRunning = [bool](Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)
-if ($isAgRunning) {
-  if ($cdpState -ne 'antigravity') {
-    $choice = Show-NiceNotice `
-      -Badge '首次启用提示' `
-      -Title '检测到原版 Antigravity 正在运行' `
-      -Message '当前打开的 Antigravity 未挂载本地壁纸通信端口，无法直接注入动态壁纸与磨砂玻璃界面。' `
-      -Hint '点击「一键重启并启用壁纸」即可优雅关闭当前窗口并立即以壁纸模式重新打开（请确认没有未保存的工作）。' `
-      -PrimaryText '一键重启并启用壁纸' `
-      -SecondaryText '暂不重启'
-    if ($choice -ne 'primary') {
-      exit 0
-    }
-
-    # Gracefully close existing Antigravity windows, then ensure process exit
-    $procs = Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue
-    foreach ($p in $procs) {
-      try { [void]$p.CloseMainWindow() } catch {}
-    }
-    for ($w = 0; $w -lt 20; $w++) {
-      Start-Sleep -Milliseconds 200
-      if (-not (Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)) { break }
-    }
-    $leftover = Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue
-    if ($leftover) {
-      $leftover | Stop-Process -Force -ErrorAction SilentlyContinue
-      Start-Sleep -Milliseconds 400
-    }
-    $isAgRunning = $false
+$launchProfile = $null
+if ($ShortcutKey) {
+  $manifestPath = Join-Path $root 'backup\shortcuts.json'
+  $manifest = Read-ShortcutManifest $manifestPath
+  $launchProfile = $manifest[$ShortcutKey]
+  if (-not $launchProfile) {
+    [void](Show-NiceNotice -Title '找不到这个快捷方式的绑定记录' -Message '请重新运行 install-shortcut.vbs 后再打开。')
+    exit 1
   }
 }
+$rememberedFile = Join-Path $root 'backup\antigravity-path.txt'
+$rememberedExe = if ([IO.File]::Exists($rememberedFile)) { [IO.File]::ReadAllText($rememberedFile).Trim() }
+$antigravityExe = Resolve-AntigravityExe @($launchProfile.exe, $configuredAgExe, $rememberedExe)
+if (-not $antigravityExe) {
+  $choice = Show-NiceNotice -Title '未自动找到 Antigravity.exe' -Message '请选择已安装的 Antigravity.exe，启动器会记住这个位置。' -PrimaryText '选择程序' -SecondaryText '取消'
+  if ($choice -ne 'primary') { exit 0 }
+  $antigravityExe = Resolve-AntigravityExe @((Select-AntigravityExe))
+  if (-not $antigravityExe) { exit 0 }
+  [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($rememberedFile)) | Out-Null
+  [IO.File]::WriteAllText($rememberedFile, $antigravityExe)
+}
 
-# Check Node.js 22+ before starting local wallpaper daemon
-$serverAlive = Test-LocalEndpoint -Url "http://127.0.0.1:$serverPort/api/health" -TimeoutSec 1
-$canStartServer = $serverAlive
-$nodeExe = $null
+function Start-Editor {
+  param([switch]$Wallpaper)
+  $params = @{ FilePath = $antigravityExe }
+  $arguments = [string]$launchProfile.arguments
+  if ($Wallpaper) { $arguments = Get-WallpaperLaunchArguments $arguments $cdpPort }
+  if ($arguments) { $params.ArgumentList = $arguments }
+  if ($launchProfile.workingDirectory -and [IO.Directory]::Exists($launchProfile.workingDirectory)) {
+    $params.WorkingDirectory = $launchProfile.workingDirectory
+  }
+  Start-Process @params
+}
 
-if (-not $serverAlive) {
+$cdpState = Get-CdpEndpointState -Port $cdpPort
+$serviceState = Get-WallpaperServiceState
+if ($cdpState -eq 'foreign' -or $serviceState -eq 'foreign') {
+  $busyPort = if ($cdpState -eq 'foreign') { $cdpPort } else { $serverPort }
+  [void](Show-NiceNotice -Title "本地端口 $busyPort 已被其他程序占用" -Message '请关闭占用端口的程序，或参考 config.example.json 修改 cdpPort / serverPort 后重试。')
+  exit 1
+}
+
+if ($serviceState -ne 'ready') {
   $nodeExe = Resolve-NodeExe
-  if (-not $nodeExe) {
-    $choice = Show-NiceNotice `
-      -Badge '运行环境提示' `
-      -Title '需要安装 Node.js 22+' `
-      -Message '未检测到 Node.js，动态壁纸本地服务暂时无法启动（无需任何 npm 依赖，装完即可直接运行）。' `
-      -Hint '推荐安装 Node.js 22 LTS 或更高版本，装好后重新双击启动器即可生效。' `
-      -PrimaryText '前往官网下载 Node.js' `
-      -SecondaryText '先打开原版 Antigravity'
-    if ($choice -eq 'primary') {
-      Start-Process 'https://nodejs.org/'
-      exit 0
-    } elseif ($choice -ne 'secondary') {
-      exit 0
-    }
-  } else {
-    $nodeVer = Get-NodeMajorVersion -NodeExePath $nodeExe
-    if ($nodeVer.Major -gt 0 -and $nodeVer.Major -lt 22) {
-      $choice = Show-NiceNotice `
-        -Badge '运行环境提示' `
-        -Title "当前 Node.js 版本过低（$($nodeVer.Raw)）" `
-        -Message '动态壁纸服务依赖 Node.js 22+ 原生 WebSocket，当前版本暂不支持。' `
-        -Hint '升级至 Node.js 22 LTS 后，重新双击启动器即可立刻体验完整功能。' `
-        -PrimaryText '前往官网升级 Node.js' `
-        -SecondaryText '先打开原版 Antigravity'
-      if ($choice -eq 'primary') {
-        Start-Process 'https://nodejs.org/'
-        exit 0
-      } elseif ($choice -ne 'secondary') {
-        exit 0
-      }
-    } else {
-      $canStartServer = $true
-    }
+  if (-not $nodeExe -or (Get-NodeMajorVersion $nodeExe).Major -lt 22) {
+    $choice = Show-NiceNotice -Title '需要可用的 Node.js 22+' -Message '安装 Node.js 22 或更新版本，也可以将便携版放入 tools\node。' -PrimaryText '前往官网下载 Node.js' -SecondaryText '先打开原版 Antigravity'
+    if ($choice -eq 'primary') { Start-Process 'https://nodejs.org/' }
+    if ($choice -eq 'secondary') { Start-Editor }
+    exit 0
   }
 }
 
-# 1. Start parallel splash screen immediately if enabled and Antigravity is cold-starting
-if ((-not $isAgRunning) -and $splashEnabled -and $canStartServer -and (Test-Path -LiteralPath $splashScript)) {
-  Start-Process -FilePath 'powershell.exe' -ArgumentList @(
-    '-NoProfile',
-    '-ExecutionPolicy', 'Bypass',
-    '-WindowStyle', 'Hidden',
-    '-STA',
-    '-File', $splashScript
-  ) -WindowStyle Hidden
+$isAgRunning = [bool](Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)
+$needsRestart = $isAgRunning -and $cdpState -ne 'antigravity'
+if ($needsRestart) {
+  $choice = Show-NiceNotice -Title '检测到原版 Antigravity 正在运行' -Message '请保存工作。启动器会请求正常关闭窗口，等待编辑器退出后再以壁纸模式打开。' -PrimaryText '重启并启用壁纸' -SecondaryText '暂不重启'
+  if ($choice -ne 'primary') { exit 0 }
 }
 
-# 2. Ensure local wallpaper/CDP daemon is running
-if ((-not $serverAlive) -and $canStartServer -and $nodeExe) {
-  Start-Process -FilePath $nodeExe -ArgumentList @($serverScript) -WorkingDirectory $root -WindowStyle Hidden
+if ($serviceState -ne 'ready') {
+  try {
+    $helper = Start-Process -FilePath $nodeExe -ArgumentList ('"{0}"' -f $serverScript) -WorkingDirectory $root -WindowStyle Hidden -PassThru
+    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+    do {
+      $serviceState = Get-WallpaperServiceState
+      if ($serviceState -eq 'ready') { break }
+      if ($helper.HasExited -or $serviceState -eq 'foreign') { throw "本地服务未能在端口 $serverPort 就绪。" }
+      Start-Sleep -Milliseconds 180
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($serviceState -ne 'ready') { throw "等待本地服务端口 $serverPort 超时。" }
+  } catch {
+    $choice = Show-NiceNotice -Title '壁纸服务未启动' -Message $_.Exception.Message -Hint '请检查项目路径、端口和 server.log 后重试。' -PrimaryText '先打开原版 Antigravity' -SecondaryText '关闭'
+    if ($choice -eq 'primary') { Start-Editor }
+    exit 1
+  }
 }
 
-# 3. Launch Antigravity with local-only CDP port
-Start-Process -FilePath $antigravityExe -ArgumentList @(
-  "--remote-debugging-port=$cdpPort",
-  '--remote-debugging-address=127.0.0.1'
-)
+if ($needsRestart) {
+  foreach ($p in @(Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)) {
+    if ($p.MainWindowHandle -ne 0) { try { [void]$p.CloseMainWindow() } catch {} }
+  }
+  while (Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    do {
+      Start-Sleep -Milliseconds 200
+      $stillRunning = Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue
+    } while ($stillRunning -and [DateTime]::UtcNow -lt $deadline)
+    if ($stillRunning) {
+      $choice = Show-NiceNotice -Title '正在等待编辑器退出' -Message '请处理编辑器的保存提示，或自行关闭剩余窗口。' -PrimaryText '继续等待' -SecondaryText '取消重启'
+      if ($choice -ne 'primary') { exit 0 }
+    }
+  }
+  $isAgRunning = $false
+}
+if ((-not $isAgRunning) -and $splashEnabled -and [IO.File]::Exists($splashScript)) {
+  Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File "{0}"' -f $splashScript) -WindowStyle Hidden
+}
+Start-Editor -Wallpaper

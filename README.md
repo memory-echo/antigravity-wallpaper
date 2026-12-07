@@ -123,8 +123,8 @@ The agent will install into a stable folder, set up the runtime if needed, and s
 
 1. **Check OS**: Windows 10/11 only (stop and inform the user on other platforms).
 2. **Use a persistent directory**: Default to `%LOCALAPPDATA%\antigravity-wallpaper` (unless the user specifies another path; **never** clone into `%TEMP%` or an unrelated workspace).
-   - If `git` is available: `git clone` (or `git pull --ff-only` if already present).
-   - If `git` is unavailable: download `https://github.com/memory-echo/antigravity-wallpaper/archive/refs/heads/main.zip` with PowerShell `Invoke-WebRequest` + `Expand-Archive` while preserving existing `config.json`, `custom-wallpapers/`, `splash/`, `backup/`, and `tools/`.
+   - Update an existing Git checkout with `git pull --ff-only`. Update an existing ZIP installation with the ZIP method even if Git is now available.
+   - For a new installation in an empty directory, clone with Git or extract the contents of the [main ZIP](https://github.com/memory-echo/antigravity-wallpaper/archive/refs/heads/main.zip). Preserve `config.json`, `custom-wallpapers/`, `splash/`, `backup/`, and `tools/` on updates.
 3. **Ensure Node.js 22+**: If missing or `< 22`, ask the user and install via `winget install -e --id OpenJS.NodeJS.LTS`, or extract the official Node 22 LTS Windows x64 `.zip` into `<installDir>\tools\node\` (`launch.ps1` auto-detects `tools\node\node.exe` without admin rights).
 4. **Skip `npm install`** (zero external dependencies). Optionally run `npm run check`.
 5. **Update existing shortcuts non-interactively (zero duplicate icons)**:
@@ -168,7 +168,7 @@ winget install Gyan.FFmpeg
 
 ### One-Click Restore / Uninstall
 
-Simply double-click **`restore-shortcut.vbs`** (or run `powershell -ExecutionPolicy Bypass -File .\restore-shortcut.ps1`) to revert your shortcuts to their exact original state. Then delete the `antigravity-wallpaper` folder — nothing inside Antigravity itself was ever altered.
+Double-click **`restore-shortcut.vbs`** or run `powershell -ExecutionPolicy Bypass -File .\restore-shortcut.ps1`. If a shortcut is locked or its backup is unavailable, the tool names it and keeps its restore record for a retry. After all shortcuts have been restored, save any wanted wallpapers, splash videos and settings before deleting the project folder.
 
 ---
 
@@ -197,6 +197,8 @@ Open the floating panel → **Custom** tab → click **Folder** (or open `custom
    - Leave the folder empty to use the built-in minimalist light sparkle animation.
    - Click **Preview Now** to test immediately; click anywhere or press `Esc` / `Space` during startup to skip.
    - On the very first cold start, Antigravity records your actual window position (`physicalBounds`) automatically for pixel-accurate alignment on subsequent launches across single or multi-monitor setups.
+
+The sensitive-content filter also covers converted Scenes and their thumbnails. Old recordings inherit the source rating when the Workshop project is available. A recording with an unverifiable source stays hidden while filtering is on.
 
 ### Configuration (`config.json`)
 `config.json` is generated automatically on first save. You can reference [`config.example.json`](config.example.json) for all available fields, including advanced overrides:

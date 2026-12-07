@@ -25,11 +25,10 @@ $installDir = Join-Path $env:LOCALAPPDATA 'antigravity-wallpaper'
 ```
 
 ### Step 3: Download or Update (Works With or Without `git`)
-- **If `git` is installed**:
-  - If `$installDir\.git` exists: run `git -C $installDir pull --ff-only`.
-  - Otherwise: run `git clone https://github.com/memory-echo/antigravity-wallpaper.git $installDir`.
-- **If `git` is NOT installed** (common for non-developer desktop users):
-  - Download `https://github.com/memory-echo/antigravity-wallpaper/archive/refs/heads/main.zip` with PowerShell `Invoke-WebRequest` and extract with `Expand-Archive` to a temporary folder. Note that the archive extracts into a single `antigravity-wallpaper-main\` subfolder — copy the **contents** of that subfolder into `$installDir` (do NOT nest `antigravity-wallpaper-main\` inside `$installDir`, and do NOT wipe existing `config.json`, `custom-wallpapers/`, `splash/`, `backup/`, or `tools/`). Clean up the temporary zip/extract folder afterward.
+- Existing Git checkout (`$installDir\.git` present): use `git -C $installDir pull --ff-only`. If Git is unavailable, ask the user to make it available before updating the checkout.
+- Existing ZIP installation (project files present without `.git`): update using the ZIP procedure below, including when Git has since been installed.
+- New installation: use `git clone https://github.com/memory-echo/antigravity-wallpaper.git $installDir` when Git is available and the destination is absent or empty. Otherwise use the ZIP procedure for an empty destination. Choose another directory if the destination contains unrelated files.
+- ZIP procedure: download `https://github.com/memory-echo/antigravity-wallpaper/archive/refs/heads/main.zip` into a temporary directory, extract it, and copy the project files from inside `antigravity-wallpaper-main\` into `$installDir`. Preserve `config.json`, `custom-wallpapers/`, `splash/`, `backup/`, and `tools/`. Clean up the temporary download after copying.
 
 ### Step 4: Ensure Node.js 22+ (Works for Pure Desktop Users)
 Check whether a usable Node.js 22+ exists (`node -v`, standard install paths, or `$installDir\tools\node\node.exe`).
@@ -73,4 +72,5 @@ If the user asks to uninstall or revert:
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File "$installDir\restore-shortcut.ps1"
    ```
-2. If the user also wants files removed, delete `$installDir` after shortcut restoration succeeds (or remind them to close Antigravity first if `server.mjs` is holding a log file open).
+2. A nonzero restore exit code means some shortcuts still need attention. Keep the install and backup directories and retry after resolving the reported failures. Back up any wanted media and settings before removing files.
+3. If the user also wants files removed, delete `$installDir` after shortcut restoration succeeds (or remind them to close Antigravity first if `server.mjs` is holding a log file open).

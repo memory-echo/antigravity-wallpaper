@@ -2,7 +2,7 @@
   const boot = window.__AGY_WP_BOOTSTRAP__ || {};
   const SERVER_URL = boot.serverUrl || 'http://127.0.0.1:17823';
   const API_TOKEN = boot.apiToken || '';
-  const INJECT_VERSION = 10;
+  const INJECT_VERSION = 11;
 
   function apiHeaders(extra = {}) {
     return API_TOKEN ? { 'X-Agy-Token': API_TOKEN, ...extra } : { ...extra };
@@ -16,7 +16,8 @@
     return `${base}${sep}t=${encodeURIComponent(API_TOKEN)}`;
   }
 
-  if (window.__AGY_WP_LOADED__ && window.__AGY_WP_VERSION__ === INJECT_VERSION) {
+  if (window.__AGY_WP_LOADED__ && window.__AGY_WP_VERSION__ === INJECT_VERSION &&
+      window.__AGY_WP_SESSION__ === boot.session && document.getElementById('agy-wp-host')) {
     if (boot.config && typeof window.__AGY_WP_APPLY__ === 'function') {
       window.__AGY_WP_APPLY__(boot.config);
     }
@@ -25,6 +26,10 @@
   if (typeof window.__AGY_WP_TEARDOWN__ === 'function') {
     try { window.__AGY_WP_TEARDOWN__(); } catch {}
   }
+  window.__AGY_WP_SESSION__ = boot.session;
+  let disposed = false;
+  let configRevision = 0;
+  let libraryRequest = 0;
   window.__AGY_WP_LOADED__ = true;
   window.__AGY_WP_VERSION__ = INJECT_VERSION;
 
@@ -55,6 +60,8 @@
   let state = {
     config: { ...DEFAULT_UI, ...(boot.config || {}) },
     wallpapers: [],
+    libraryLoaded: false,
+    libraryError: false,
     hiddenWallpapers: [],
     counts: { total: 0, video: 0, web: 0, custom: 0, scene: 0, hiddenAdult: 0, hiddenByUser: 0, hideAdult: true },
     scanInfo: null,
@@ -162,7 +169,9 @@
   // Global Adaptive Glass Theme Styles (Light + Dark)
   // ============================================================================
   const STYLE_ID = 'agy-wp-global-style';
+  const SURFACE_STYLE_ID = 'agy-wp-surface-style';
   function ensureGlobalStyle() {
+    if (document.getElementById(STYLE_ID) && document.getElementById(SURFACE_STYLE_ID)) return;
     let style = document.getElementById(STYLE_ID);
     if (!style) {
       style = document.createElement('style');
@@ -235,6 +244,14 @@
         transition: background 0.18s ease;
       }
 
+    `;
+    let surfaces = document.getElementById(SURFACE_STYLE_ID);
+    if (!surfaces) {
+      surfaces = document.createElement('style');
+      surfaces.id = SURFACE_STYLE_ID;
+      (document.head || document.documentElement).appendChild(surfaces);
+    }
+    surfaces.textContent = `
       html.agy-wp-active,
       html.agy-wp-active body,
       html.agy-wp-active #root {
@@ -463,10 +480,14 @@
     return bgLayer;
   }
 
+  function allowedByContentFilter(item) {
+    return !state.config.hideAdult || (!item.isAdult && item.rating !== 'unverified');
+  }
+
   function resolveSelectedWallpaper() {
     const id = state.config.selectedId;
     if (!id) return null;
-    return state.wallpapers.find((w) => w.id === id && w.kind !== 'scene') || null;
+    return state.wallpapers.find((w) => w.id === id && w.kind !== 'scene' && allowedByContentFilter(w)) || null;
   }
 
   function resolveActiveTimeSlot(item) {
@@ -510,7 +531,7 @@
 
     const activeTimeSlot = item.kind === 'timevar' ? resolveActiveTimeSlot(item) : null;
     const effectiveMediaUrl = activeTimeSlot ? activeTimeSlot.mediaUrl : item.mediaUrl;
-    const effectiveKind = item.kind === 'timevar' ? 'video' : item.kind;
+    const effectiveKind = item.ext === '.gif' ? 'image' : (item.kind === 'timevar' ? 'video' : item.kind);
     const nextKey = `${item.id}|${effectiveKind}|${effectiveMediaUrl}`;
     const prevItemId = currentMediaKey ? currentMediaKey.split('|')[0] : '';
     const isSameTimevarCrossfade = Boolean(item.kind === 'timevar' && prevItemId === item.id && currentMediaKey !== nextKey);
@@ -638,6 +659,18 @@
       return;
     }
 
+    const sheet = document.getElementById(SURFACE_STYLE_ID)?.sheet;
+    if (!sheet) return;
+    // Read the host's own surface colors; restore our overrides in the same paint.
+    sheet.disabled = true;
+    try {
+      classifyZones();
+    } finally {
+      sheet.disabled = false;
+    }
+  }
+
+  function classifyZones() {
     const isDark = syncHostThemeClass();
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
@@ -645,6 +678,7 @@
     if (!root) return;
 
     const nextZones = new Map();
+    const sidebars = new Set();
     const setZone = (el, zone) => {
       if (el && !nextZones.has(el)) nextZones.set(el, zone);
     };
@@ -739,7 +773,8 @@
         r.width <= Math.min(480, vw * 0.45) &&
         r.height >= vh * 0.55;
 
-      if (isTrueSidebar && !(el.parentElement && el.parentElement.closest('[data-agy-zone="sidebar"]'))) {
+      if (isTrueSidebar && ![...sidebars].some(parent => parent.contains(el))) {
+        sidebars.add(el);
         setZone(el, 'sidebar');
         const innerEls = el.querySelectorAll('div, ul');
         for (const inner of innerEls) {
@@ -825,14 +860,17 @@
         if (!t || t.id === 'agy-wp-host' || t.id === 'agy-wp-bg-layer') continue;
         if (m.attributeName === 'data-agy-zone') continue;
         // Skip streaming text/code mutations inside markdown content to avoid layout thrashing
-        if (t.nodeType === 1 && t.closest && (t.closest('pre, code, p, span, li') || t.closest('#agy-wp-host'))) {
+        if (t.nodeType === 1 && t.closest && (t.closest('pre, code, p, span, li') || t.closest('#agy-wp-host, #agy-wp-bg-layer'))) {
           continue;
         }
         scheduleZoneTagging(280);
         break;
       }
     });
-    activeObserver.observe(document.body, { childList: true, subtree: true });
+    activeObserver.observe(document.body, {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: ['class', 'style', 'hidden', 'aria-selected', 'aria-expanded'],
+    });
 
     // Watch root theme attributes so Light/Dark switches apply immediately in 'auto' mode
     themeAttrObserver = new MutationObserver(() => {
@@ -865,7 +903,6 @@
     } catch {}
 
     window.addEventListener('resize', onWindowLayoutEvent, { passive: true });
-    window.addEventListener('pointerup', onWindowLayoutEvent, { passive: true });
   }
 
   let scenePollTimer = null;
@@ -880,6 +917,9 @@
   }
 
   window.__AGY_WP_TEARDOWN__ = () => {
+    disposed = true;
+    clearTimeout(saveDebounce);
+    document.getElementById(SURFACE_STYLE_ID)?.remove();
     if (zoneTimer) clearTimeout(zoneTimer);
     if (scenePollTimer) clearInterval(scenePollTimer);
     if (timevarClockTimer) clearInterval(timevarClockTimer);
@@ -898,7 +938,6 @@
     colorSchemeMedia = null;
     onColorSchemeChange = null;
     window.removeEventListener('resize', onWindowLayoutEvent);
-    window.removeEventListener('pointerup', onWindowLayoutEvent);
     if (onWindowResizePanel) window.removeEventListener('resize', onWindowResizePanel);
     if (onDocumentKeydown) document.removeEventListener('keydown', onDocumentKeydown);
     clearZones();
@@ -929,13 +968,16 @@
   let lastMissingRefetchId = '';
 
   window.__AGY_WP_APPLY__ = (nextCfg) => {
+    if (disposed) return;
+    configRevision++;
     const prevHideAdult = Boolean(state.config.hideAdult);
     const prevScope = state.config.workshopScope || 'current-account';
-    const prevHiddenLen = Array.isArray(state.config.hiddenIds) ? state.config.hiddenIds.length : 0;
-    state.config = { ...state.config, ...(nextCfg || {}) };
+    const prevDir = state.config.workshopDir;
+    const prevHidden = state.config.hiddenIds || [];
+    state.config = { ...state.config, ...(nextCfg || {}), ...inFlightPatch, ...pendingPatch };
     const nextHideAdult = Boolean(state.config.hideAdult);
     const nextScope = state.config.workshopScope || 'current-account';
-    const nextHiddenLen = Array.isArray(state.config.hiddenIds) ? state.config.hiddenIds.length : 0;
+    const nextHidden = state.config.hiddenIds || [];
     const selId = state.config.selectedId || '';
     const missingSelected = Boolean(
       selId &&
@@ -947,47 +989,75 @@
     applyCssVars(state.config);
     updateBackgroundMedia();
     syncUiControls();
-    if (prevHideAdult !== nextHideAdult || prevScope !== nextScope || prevHiddenLen !== nextHiddenLen || missingSelected) {
+    if (prevHideAdult !== nextHideAdult) renderGrid();
+    if (prevHideAdult !== nextHideAdult || prevScope !== nextScope || prevDir !== state.config.workshopDir || prevHidden.length !== nextHidden.length || prevHidden.some((id, i) => id !== nextHidden[i]) || missingSelected) {
       if (missingSelected) lastMissingRefetchId = selId;
       loadWallpapers(false);
     }
   };
 
   let saveDebounce = null;
+  let pendingPatch = {};
+  let inFlightPatch = {};
+  let saveQueue = Promise.resolve();
   async function savePatch(patch, immediate = false) {
+    configRevision++;
+    Object.assign(pendingPatch, patch);
     state.config = { ...state.config, ...patch };
     syncHostThemeClass();
     applyCssVars(state.config);
     updateBackgroundMedia();
     syncUiControls();
+    if ('hideAdult' in patch) renderGrid();
 
-    const doPost = async () => {
-      try {
-        await fetch(`${SERVER_URL}/api/config`, {
-          method: 'POST',
-          headers: apiHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify(patch),
-        });
-      } catch {
-        // ignore transient errors
-      }
+    const flush = () => {
+      saveQueue = saveQueue.then(async () => {
+        const changes = pendingPatch;
+        if (disposed || !Object.keys(changes).length) return;
+        pendingPatch = {};
+        inFlightPatch = changes;
+        try {
+          const response = await fetch(`${SERVER_URL}/api/config`, {
+            method: 'POST',
+            headers: apiHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify(changes),
+          });
+          if (!response.ok) throw new Error(String(response.status));
+        } catch {
+          pendingPatch = { ...changes, ...pendingPatch };
+          if (!disposed && refs.metaLine) refs.metaLine.textContent = '设置尚未保存，请检查壁纸服务后重试。';
+        } finally {
+          inFlightPatch = {};
+        }
+      });
+      return saveQueue;
     };
-    if (immediate) {
-      if (saveDebounce) clearTimeout(saveDebounce);
-      await doPost();
-    } else {
-      if (saveDebounce) clearTimeout(saveDebounce);
-      saveDebounce = setTimeout(doPost, 160);
-    }
+    clearTimeout(saveDebounce);
+    if (immediate) await flush();
+    else saveDebounce = setTimeout(flush, 160);
+  }
+
+  async function syncCurrentConfig() {
+    const revision = configRevision;
+    try {
+      const response = await fetch(`${SERVER_URL}/api/config`, { headers: apiHeaders() });
+      if (!response.ok) return;
+      const saved = await response.json();
+      if (!disposed && configRevision === revision) window.__AGY_WP_APPLY__(saved);
+    } catch { /* The current bootstrap remains usable until the next handshake. */ }
   }
 
   async function loadWallpapers(refresh = false) {
+    const request = ++libraryRequest;
     try {
       const res = await fetch(`${SERVER_URL}/api/wallpapers${refresh ? '?refresh=1' : ''}`, {
         headers: apiHeaders(),
       });
-      if (!res.ok) return;
+      if (!res.ok) throw new Error(String(res.status));
       const data = await res.json();
+      if (disposed || request !== libraryRequest) return;
+      state.libraryLoaded = true;
+      state.libraryError = false;
       state.wallpapers = Array.isArray(data.items) ? data.items : [];
       state.hiddenWallpapers = Array.isArray(data.hiddenItems) ? data.hiddenItems : [];
       state.counts = data.counts || state.counts;
@@ -999,9 +1069,11 @@
       renderGrid();
       renderMetaLine();
       renderScopeBar();
-      renderTimevarBar();
+      syncUiControls();
     } catch {
-      // ignore
+      if (disposed || request !== libraryRequest) return;
+      state.libraryError = true;
+      renderGrid();
     }
   }
 
@@ -1026,8 +1098,10 @@
       if (!res.ok) return;
       const prevActive = Boolean(state.sceneStatus.active);
       const data = await res.json();
+      if (disposed) return;
       state.sceneStatus = { ...state.sceneStatus, ...data };
-      if (!data.active && scenePollTimer) {
+      if (data.active) ensureScenePolling();
+      else if (scenePollTimer) {
         clearInterval(scenePollTimer);
         scenePollTimer = null;
       }
@@ -1106,29 +1180,19 @@
   }
 
   async function cancelSceneRecording() {
+    state.confirmCancelScene = false;
     try {
-      await fetch(`${SERVER_URL}/api/scene/cancel`, {
+      const res = await fetch(`${SERVER_URL}/api/scene/cancel`, {
         method: 'POST',
         headers: apiHeaders(),
       });
-    } catch {}
-    if (scenePollTimer) {
-      clearInterval(scenePollTimer);
-      scenePollTimer = null;
+      if (!res.ok) throw new Error(String(res.status));
+      await pollSceneStatus();
+    } catch {
+      if (disposed) return;
+      state.sceneStatus.message = '未能确认录制已取消，请检查壁纸服务后重试。';
+      renderSceneBanner();
     }
-    state.sceneStatus = {
-      active: false,
-      id: `cancelled_${Date.now()}`,
-      title: '',
-      stage: 'cancelled',
-      progress: 0,
-      message: '未保存未完成进度，已自动清理全部临时文件。',
-      error: '',
-      resultId: '',
-    };
-    state.confirmCancelScene = false;
-    state.dismissedBannerKey = '';
-    renderSceneBanner();
   }
 
   // ============================================================================
@@ -1573,6 +1637,15 @@
           cursor: pointer;
           transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
         }
+        .card-select {
+          position: absolute; inset: 0; z-index: 1;
+          border: 0; background: transparent; cursor: pointer;
+        }
+        .card-select:focus-visible { outline: 2px solid #2563eb; outline-offset: -3px; }
+        .card-hide, .card-rerecord { z-index: 2; }
+        .card:focus-within .card-hide, .card:focus-within .card-rerecord, .card:focus-within .card-caption { opacity: 1; }
+        .icon-btn:disabled { opacity: .55; cursor: default; }
+        .empty button { display: block; margin: 8px auto 0; }
         .card:hover {
           transform: translateY(-1px);
           border-color: rgba(59, 130, 246, 0.45);
@@ -2005,7 +2078,7 @@
         }
       </style>
 
-      <button class="trigger" id="triggerBtn" title="壁纸与玻璃外观">
+      <button class="trigger" id="triggerBtn" type="button" aria-controls="panel" aria-expanded="false" title="壁纸与玻璃外观">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="4" width="18" height="16" rx="3.5"></rect>
           <circle cx="8.5" cy="9.5" r="1.4"></circle>
@@ -2056,7 +2129,7 @@
           </div>
           <div class="filter-row" id="filterRow">
             <div class="filter-left">
-              <span>隐藏成人/敏感内容</span>
+              <span title="也隐藏无法确认来源分级的旧录制">隐藏成人/敏感内容</span>
               <span class="filter-badge" id="adultBadge">安全过滤</span>
             </div>
             <button class="switch" id="hideAdultSwitch" title="切换是否隐藏 Mature / Questionable 内容"></button>
@@ -2234,9 +2307,12 @@
       try { refs.triggerBtn.releasePointerCapture(e.pointerId); } catch {}
       if (moved) {
         savePatch({ buttonPos: state.config.buttonPos }, true);
-      } else {
-        togglePanel();
       }
+    });
+    refs.triggerBtn.addEventListener('pointercancel', () => { dragging = false; moved = false; });
+    refs.triggerBtn.addEventListener('click', (event) => {
+      if (!moved || event.detail === 0) togglePanel();
+      moved = false;
     });
 
     refs.closeBtn.addEventListener('click', () => togglePanel(false));
@@ -2374,6 +2450,8 @@
     state.panelOpen = typeof force === 'boolean' ? force : !state.panelOpen;
     refs.panel.classList.toggle('open', state.panelOpen);
     refs.triggerBtn.classList.toggle('active', state.panelOpen);
+    refs.triggerBtn.setAttribute('aria-expanded', String(state.panelOpen));
+    if (!state.panelOpen) refs.triggerBtn.focus();
     if (state.panelOpen) {
       syncHostThemeClass();
       positionTriggerAndPanel();
@@ -2390,7 +2468,11 @@
     if (refs.hideAdultSwitch) {
       refs.hideAdultSwitch.classList.toggle('on', Boolean(c.hideAdult));
     }
-    refs.pauseBtn.textContent = c.paused ? '播放' : '暂停';
+    const selected = resolveSelectedWallpaper();
+    const canPause = c.enabled && (selected?.kind === 'video' || selected?.kind === 'timevar') && selected.ext !== '.gif';
+    refs.pauseBtn.disabled = !canPause;
+    refs.pauseBtn.textContent = canPause && c.paused ? '播放' : '暂停';
+    refs.pauseBtn.title = canPause ? '暂停/播放动态背景' : '可暂停视频和全天候视频壁纸';
     if (refs.lblVeil) {
       refs.lblVeil.textContent = state.effectiveTheme === 'dark' ? '暗色柔光' : '浅白柔光';
     }
@@ -2442,7 +2524,7 @@
     if (!refs.scopeMetaText) return;
     const info = state.scanInfo;
     const scope = state.config.workshopScope || 'current-account';
-    const hiddenByUser = Number(state.counts.hiddenByUser) || 0;
+    const hiddenByUser = state.hiddenWallpapers.filter(allowedByContentFilter).length;
 
     if (refs.hiddenTabBtn) {
       refs.hiddenTabBtn.textContent = hiddenByUser > 0 ? `已隐藏 ${hiddenByUser}` : '已隐藏';
@@ -2624,7 +2706,8 @@
     if (!refs.bodyArea || state.activeTab === 'splash') return;
     const isSceneTab = state.activeTab === 'scene';
     const isHiddenTab = state.activeTab === 'hidden';
-    let items = isHiddenTab ? state.hiddenWallpapers : state.wallpapers;
+    const eligibleItems = (isHiddenTab ? state.hiddenWallpapers : state.wallpapers).filter(allowedByContentFilter);
+    let items = eligibleItems;
     if (state.activeTab === 'all') {
       items = items.filter((w) => w.kind !== 'scene');
     } else if (state.activeTab === 'video') {
@@ -2641,16 +2724,17 @@
     const frag = document.createDocumentFragment();
 
     // Hidden tab header: per-item restore guidance + optional restore-all button
-    if (isHiddenTab && state.hiddenWallpapers.length > 0) {
+    if (isHiddenTab && eligibleItems.length > 0) {
       const hBar = document.createElement('div');
       hBar.className = 'scene-guide hidden-bar';
       hBar.innerHTML = `
-        <span>共 ${state.hiddenWallpapers.length} 项已隐藏 · 点击任意卡片即可单独恢复</span>
+        <span>共 ${eligibleItems.length} 项已隐藏 · 点击任意卡片即可单独恢复</span>
         <button class="icon-btn" id="restoreAllHiddenBtn" type="button">全部恢复</button>
       `;
       frag.appendChild(hBar);
       hBar.querySelector('#restoreAllHiddenBtn').addEventListener('click', async () => {
-        await savePatch({ hiddenIds: [] }, true);
+        const visible = new Set(eligibleItems.map(w => w.id));
+        await savePatch({ hiddenIds: (state.config.hiddenIds || []).filter(id => !visible.has(id)) }, true);
         await loadWallpapers(false);
       });
     }
@@ -2658,7 +2742,7 @@
     // Scene tab header: either guide text or inline record action bar
     if (isSceneTab) {
       const pendingItem = state.pendingSceneId
-        ? items.find((w) => w.id === state.pendingSceneId) || state.wallpapers.find((w) => w.id === state.pendingSceneId)
+        ? eligibleItems.find((w) => w.id === state.pendingSceneId)
         : null;
 
       if (pendingItem && !state.sceneStatus.active) {
@@ -2729,7 +2813,8 @@
 
     // Always provide a quick vanilla card at the start of "all" when not searching
     if (state.activeTab === 'all' && !state.search) {
-      const vanilla = document.createElement('div');
+      const vanilla = document.createElement('button');
+      vanilla.type = 'button';
       vanilla.className = `card vanilla${!state.config.selectedId ? ' active' : ''}`;
       vanilla.dataset.id = '';
       vanilla.textContent = state.effectiveTheme === 'dark' ? '深色原版' : '纯白原版';
@@ -2826,7 +2911,12 @@
       cap.textContent = item.title;
       card.appendChild(cap);
 
-      card.addEventListener('click', async () => {
+      const select = document.createElement('button');
+      select.type = 'button';
+      select.className = 'card-select';
+      select.setAttribute('aria-label', card.title);
+      card.prepend(select);
+      select.addEventListener('click', async () => {
         if (isHiddenTab) {
           const prevHidden = Array.isArray(state.config.hiddenIds) ? state.config.hiddenIds : [];
           const nextHidden = prevHidden.filter((id) => id !== item.id);
@@ -2849,33 +2939,46 @@
       grid.appendChild(card);
     }
 
-    refs.bodyArea.innerHTML = '';
-    if (grid.children.length === 0) {
-      refs.bodyArea.appendChild(frag);
+    if (grid.children.length) frag.appendChild(grid);
+    if (items.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty';
-      const info = state.scanInfo;
-      if (isHiddenTab) {
-        empty.innerHTML = state.search
-          ? '已隐藏列表中没有匹配的壁纸。'
-          : '当前没有已隐藏的壁纸<br/>将鼠标移到任意壁纸卡片左上角点「×」即可隐藏，随时可在这里单独恢复。';
-      } else if (state.activeTab === 'custom') {
-        empty.innerHTML = '自定义文件夹暂无壁纸<br/>可在「场景」页录制入库，或点右上「目录」放入 .mp4 / .gif / 图片再点「刷新」。';
-      } else if (
-        info &&
-        state.config.workshopScope === 'current-account' &&
-        (info.filteredOtherAccounts || 0) > 0 &&
-        !state.search
-      ) {
-        empty.innerHTML = `当前 Steam 账号暂无匹配壁纸（已自动屏蔽 ${info.filteredOtherAccounts} 项其他账号壁纸）<br/>如需查看本机所有已安装壁纸，可点上方「本机已安装」。`;
+      const action = (label, callback) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'icon-btn';
+        button.textContent = label;
+        button.addEventListener('click', callback);
+        empty.appendChild(button);
+      };
+      if (state.libraryError) {
+        empty.textContent = '读取壁纸库失败。';
+        action('重新读取', () => loadWallpapers(true));
+      } else if (!state.libraryLoaded) {
+        empty.textContent = '正在读取壁纸库…';
+      } else if (state.search) {
+        empty.textContent = '没有找到匹配的壁纸。';
+        action('清除搜索', () => {
+          state.search = refs.searchInput.value = '';
+          renderGrid();
+          refs.searchInput.focus();
+        });
+      } else if (isHiddenTab) {
+        empty.textContent = '当前没有可显示的已隐藏壁纸。';
+      } else if (state.activeTab === 'all' || state.activeTab === 'custom') {
+        empty.textContent = '将视频、GIF 或图片放入自定义目录，然后点击「刷新」。';
+        action('添加第一张壁纸', () => refs.openCustomBtn.click());
+        if (state.activeTab === 'all' && state.counts.scene > 0) {
+          action('浏览可转换的场景', () => refs.tabs.querySelector('[data-tab="scene"]').click());
+        }
+      } else if (state.config.workshopScope === 'current-account' && state.scanInfo?.filteredOtherAccounts > 0) {
+        empty.textContent = '当前 Steam 账号暂无匹配壁纸，可切换到「本机已安装」。';
       } else {
-        empty.innerHTML = '没有找到匹配的壁纸。';
+        empty.textContent = '此分类暂无壁纸。';
       }
-      refs.bodyArea.appendChild(empty);
-    } else {
-      frag.appendChild(grid);
-      refs.bodyArea.appendChild(frag);
+      frag.appendChild(empty);
     }
+    refs.bodyArea.replaceChildren(frag);
   }
 
   function renderSplashTab() {
@@ -2995,6 +3098,7 @@
     ensureBgLayer();
     buildUi();
     startObserver();
+    syncCurrentConfig();
     loadWallpapers(false);
     scheduleZoneTagging();
     if (!timevarClockTimer) {

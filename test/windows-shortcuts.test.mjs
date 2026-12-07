@@ -1,0 +1,194 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, mkdir, copyFile, readFile, writeFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const exec = promisify(execFile);
+const repo = fileURLToPath(new URL('../', import.meta.url));
+const windows = { skip: process.platform !== 'win32' };
+
+async function setup(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'agy test 空格 '));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'lib'));
+  for (const file of ['launch.vbs', 'launch.ps1', 'apply-shortcut.ps1', 'restore-shortcut.ps1', 'lib/windows-shortcuts.ps1']) {
+    await copyFile(path.join(repo, file), path.join(root, file));
+  }
+  const exe = path.join(root, 'Portable App', 'Antigravity.exe');
+  await mkdir(path.dirname(exe));
+  await writeFile(exe, 'fixture only: never executed');
+  const ps = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const options = { cwd: root, windowsHide: true, env: { ...process.env, AGY_FIXTURE: root, AGY_TEST_EXE: exe } };
+  const run = (code, env = {}) => exec(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-EncodedCommand', Buffer.from("$ErrorActionPreference = 'Stop'\n" + code, 'utf16le').toString('base64')],
+    { ...options, env: { ...options.env, ...env } });
+  const bind = (name, ...extra) => exec(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', path.join(root, 'apply-shortcut.ps1'), '-ShortcutPath', path.join(root, name), ...extra], options);
+  const restore = () => exec(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', path.join(root, 'restore-shortcut.ps1')], options);
+  const manifest = async () => JSON.parse(await readFile(path.join(root, 'backup', 'shortcuts.json'), 'utf8'));
+  const original = name => run([
+    "$ws = New-Object -ComObject WScript.Shell",
+    "$link = $ws.CreateShortcut((Join-Path $env:AGY_FIXTURE $env:AGY_LINK))",
+    "$link.TargetPath = $env:AGY_TEST_EXE",
+    "$link.Arguments = '\"C:\\Work Space\\sample.code-workspace\"'",
+    "$link.WorkingDirectory = $env:AGY_FIXTURE",
+    "$link.Save()",
+  ].join('\n'), { AGY_LINK: name });
+  return { root, exe, options, run, bind, restore, manifest, original };
+}
+
+test('Windows preserves link targets, workspace arguments and working directories through launch and restore', windows, async t => {
+  const f = await setup(t);
+  const link = 'Workshop.lnk';
+  await f.original(link);
+  const alternate = path.join(f.root, 'Other Install', 'Antigravity.exe');
+  await mkdir(path.dirname(alternate));
+  await writeFile(alternate, 'another fixture');
+  await writeFile(path.join(f.root, 'config.json'), JSON.stringify({ antigravityExe: alternate }));
+  const originalBytes = await readFile(path.join(f.root, link));
+  await f.bind(link);
+  const [[key, entry]] = Object.entries(await f.manifest());
+  assert.equal(entry.exe, f.exe);
+  assert.equal(entry.arguments, '"C:\\Work Space\\sample.code-workspace"');
+  assert.equal(entry.workingDirectory, f.root);
+  await f.bind(link);
+  assert.deepEqual(Object.keys(await f.manifest()), [key]);
+
+  await writeFile(path.join(f.root, 'server.mjs'),
+    "import fs from 'node:fs'; fs.writeFileSync(new URL('./helper-started', import.meta.url), 'ok');");
+  // Exercise the real launch script and real Node argument parsing. Only the fixture's node script can start.
+  await f.run([
+    "function Get-Process { param($Name,$ErrorAction) if ($Name -ne 'Antigravity') { throw 'Unexpected process query' } }",
+    "function Invoke-WebRequest { param($Uri,[switch]$UseBasicParsing,$TimeoutSec)",
+    "  if ($Uri -like '*/api/health' -and (Test-Path -LiteralPath (Join-Path $env:AGY_FIXTURE 'helper-started'))) {",
+    "    return @{ StatusCode=200; Content='{\"ok\":true,\"pid\":123,\"app\":\"antigravity-wallpaper\"}' }",
+    "  }; throw 'Fixture endpoint is offline'",
+    "}",
+    "function Start-Process { param($FilePath,$ArgumentList,$WorkingDirectory,$WindowStyle,[switch]$PassThru)",
+    "  if ($FilePath -eq $env:AGY_TEST_EXE) {",
+    "    $result = @{exe=$FilePath;args=$ArgumentList;cwd=$WorkingDirectory} | ConvertTo-Json",
+    "    [IO.File]::WriteAllText((Join-Path $env:AGY_FIXTURE 'launch-result.json'),$result); return",
+    "  }",
+    "  if ([IO.Path]::GetFileName($FilePath) -ne 'node.exe' -or $WorkingDirectory -ne $env:AGY_FIXTURE) { throw 'Unexpected process launch' }",
+    "  Microsoft.PowerShell.Management\\Start-Process @PSBoundParameters -Wait",
+    "}",
+    "& (Join-Path $env:AGY_FIXTURE 'launch.ps1') -ShortcutKey $env:AGY_KEY",
+  ].join('\n'), { AGY_KEY: key });
+  const launched = JSON.parse(await readFile(path.join(f.root, 'launch-result.json'), 'utf8'));
+  assert.equal(launched.exe, f.exe);
+  assert.equal(launched.cwd, f.root);
+  assert.match(launched.args, /--remote-debugging-address=127\.0\.0\.1/);
+  assert.ok(launched.args.endsWith(entry.arguments));
+  await f.restore();
+  assert.deepEqual(await readFile(path.join(f.root, link)), originalBytes);
+});
+
+test('Windows removes a repeatedly installed dedicated link and preserves a user replacement', windows, async t => {
+  const f = await setup(t);
+  const name = 'Antigravity (Wallpaper).lnk';
+  await f.bind(name, '-Dedicated', '-AntigravityExe', f.exe);
+  await f.bind(name, '-Dedicated', '-AntigravityExe', f.exe);
+  assert.equal(Object.values(await f.manifest())[0].created, true);
+  await f.restore();
+  await assert.rejects(readFile(path.join(f.root, name)), { code: 'ENOENT' });
+  await f.bind(name, '-Dedicated', '-AntigravityExe', f.exe);
+  await f.original(name);
+  const replacement = await readFile(path.join(f.root, name));
+  await f.restore();
+  assert.deepEqual(await readFile(path.join(f.root, name)), replacement);
+});
+
+test('Windows restores each available link and keeps only locked entries for retry', windows, async t => {
+  const f = await setup(t);
+  const originals = new Map();
+  for (const name of ['Desktop.lnk', 'Start.lnk', 'Taskbar.lnk']) {
+    await f.original(name);
+    originals.set(name, await readFile(path.join(f.root, name)));
+    await f.bind(name);
+  }
+  const result = await f.run([
+    "$lock = [IO.File]::Open((Join-Path $env:AGY_FIXTURE 'Start.lnk'),'Open','ReadWrite','None')",
+    "try { & (Join-Path $env:AGY_FIXTURE 'restore-shortcut.ps1'); $code = $LASTEXITCODE } finally { $lock.Dispose() }",
+    "Write-Output ('RESTORE_EXIT=' + $code)",
+  ].join('\n'));
+  assert.match(result.stdout, /RESTORE_EXIT=1/);
+  assert.deepEqual(Object.values(await f.manifest()).map(e => path.basename(e.lnk)), ['Start.lnk']);
+  for (const name of ['Desktop.lnk', 'Taskbar.lnk']) {
+    assert.deepEqual(await readFile(path.join(f.root, name)), originals.get(name));
+  }
+  await f.restore();
+  assert.deepEqual(await readFile(path.join(f.root, 'Start.lnk')), originals.get('Start.lnk'));
+  assert.deepEqual(await f.manifest(), {});
+});
+
+test('Windows restores a legacy manifest that backed up its own dedicated wrapper', windows, async t => {
+  const f = await setup(t);
+  const name = 'Antigravity (Wallpaper).lnk';
+  const lnk = path.join(f.root, name);
+  const bak = 'Antigravity.custom.lnk.bak';
+  await f.bind(name, '-AntigravityExe', f.exe);
+  await copyFile(lnk, path.join(f.root, 'backup', bak));
+  await writeFile(path.join(f.root, 'backup', 'shortcuts.json'), JSON.stringify({ custom: { name, lnk, bak, created: false } }));
+  await f.restore();
+  await assert.rejects(readFile(lnk), { code: 'ENOENT' });
+  assert.deepEqual(await f.manifest(), {});
+});
+
+test('the VBS entry point forwards the shortcut key from a path containing spaces', windows, async t => {
+  const f = await setup(t);
+  const marker = path.join(f.root, 'vbs-result');
+  await writeFile(path.join(f.root, 'launch.ps1'), [
+    'param([string]$ShortcutKey)',
+    "[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'vbs-result'), $ShortcutKey)",
+  ].join('\n'));
+  await exec('cscript.exe', ['//nologo', path.join(f.root, 'launch.vbs'), 'sample-1'], f.options);
+  let result;
+  for (let i = 0; i < 100 && !result; i++) {
+    result = await readFile(marker, 'utf8').catch(() => '');
+    if (!result) await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.equal(result, 'sample-1');
+});
+
+test('wallpaper mode replaces existing debugger switches and retains quoted workspace arguments', windows, async t => {
+  const f = await setup(t);
+  const workspace = '"C:\\Work Space\\my --remote-debugging-port=1234 project.code-workspace"';
+  const positional = '-- --remote-debugging-port=9821';
+  const original = [workspace, '--remote-debugging-port', '9311', '"--remote-debugging-address=localhost"', '--remote-debugging-pipe', '--new-window', positional].join(' ');
+  const result = await f.run([
+    ". (Join-Path $env:AGY_FIXTURE 'lib\\windows-shortcuts.ps1')",
+    'Get-WallpaperLaunchArguments $env:AGY_ARGS 9222',
+  ].join('\n'), { AGY_ARGS: original });
+  assert.equal(result.stdout.trim(), `--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 ${workspace} --new-window ${positional}`);
+});
+
+test('a user can cancel a restart while the editor is still waiting to save', windows, async t => {
+  const f = await setup(t);
+  await writeFile(path.join(f.root, 'config.json'), JSON.stringify({ antigravityExe: f.exe }));
+  await f.run([
+    "$editor = [pscustomobject]@{MainWindowHandle=1}",
+    "$editor | Add-Member -MemberType ScriptMethod -Name CloseMainWindow -Value {",
+    "  [IO.File]::WriteAllText((Join-Path $env:AGY_FIXTURE 'close-requested'), 'yes'); return $true",
+    "}",
+    "function Get-Process { param($Name,$ErrorAction) return $editor }",
+    "function Stop-Process { throw 'Unexpected forced shutdown' }",
+    "function Start-Process { throw 'Unexpected relaunch' }",
+    "function Invoke-WebRequest { param($Uri,[switch]$UseBasicParsing,$TimeoutSec)",
+    "  if ($Uri -like '*/api/health') { return @{ Content='{\"ok\":true,\"pid\":123,\"app\":\"antigravity-wallpaper\"}' } }",
+    "  throw 'Fixture editor has no debug endpoint'",
+    "}",
+    "function Show-AgyDialog { param($Title,$Message,$Badge,$Hint,$PrimaryText,$SecondaryText)",
+    "  if ($Title -eq '检测到原版 Antigravity 正在运行') { return 'primary' }",
+    "  if ($Title -ne '正在等待编辑器退出') { throw $Title }",
+    "  [IO.File]::WriteAllText((Join-Path $env:AGY_FIXTURE 'cancelled'), 'yes'); return 'secondary'",
+    "}",
+    "& (Join-Path $env:AGY_FIXTURE 'launch.ps1')",
+  ].join('\n'));
+  assert.equal(await readFile(path.join(f.root, 'close-requested'), 'utf8'), 'yes');
+  assert.equal(await readFile(path.join(f.root, 'cancelled'), 'utf8'), 'yes');
+});

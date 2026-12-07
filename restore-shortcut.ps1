@@ -13,87 +13,107 @@ if ($Gui -and (Test-Path -LiteralPath $dialogScript)) {
   . $dialogScript
 }
 
-$restored = 0
+. (Join-Path $root 'lib\windows-shortcuts.ps1')
+$vbsPath = Join-Path $root 'launch.vbs'
+$wshell = New-Object -ComObject WScript.Shell
 $logs = New-Object System.Collections.Generic.List[string]
+$failures = New-Object System.Collections.Generic.List[string]
 
-if (Test-Path -LiteralPath $manifestPath) {
-  try {
-    $raw = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    foreach ($prop in $raw.PSObject.Properties) {
-      $entry = $prop.Value
-      $lnk = [string]$entry.lnk
-      $bakLeaf = [string]$entry.bak
-      $name = if ($entry.name) { [string]$entry.name } else { $prop.Name }
-
-      if ($bakLeaf) {
-        $bakFull = Join-Path $backupDir $bakLeaf
-        if ($lnk -and (Test-Path -LiteralPath $bakFull)) {
-          Copy-Item -LiteralPath $bakFull -Destination $lnk -Force
-          $line = "已恢复$name：$lnk"
-          $logs.Add($line)
-          if (-not $Gui) { Write-Output $line }
-          $restored++
-        }
-      } elseif ($entry.created -eq $true -and $lnk -and (Test-Path -LiteralPath $lnk)) {
-        Remove-Item -LiteralPath $lnk -Force
-        $line = "已移除由脚本创建的$name：$lnk"
-        $logs.Add($line)
-        if (-not $Gui) { Write-Output $line }
-        $restored++
-      }
-    }
-  } catch {
-    if (-not $Gui) { Write-Warning "读取快捷方式清单失败，将回退到默认备份探测：$($_.Exception.Message)" }
-  }
-}
-
-# Fallback for legacy backups created before shortcuts.json existed
-if ($restored -eq 0) {
+function Get-LegacyEntries {
+  $entries = @{}
   $desktop = [Environment]::GetFolderPath('Desktop')
   $desktopLnk = Join-Path $desktop 'Antigravity.lnk'
-  if (-not (Test-Path -LiteralPath $desktopLnk) -and (Test-Path -LiteralPath $desktop)) {
-    $nested = Get-ChildItem -LiteralPath $desktop -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-      $c = Join-Path $_.FullName 'Antigravity.lnk'
-      if (Test-Path -LiteralPath $c) { $c }
-    } | Select-Object -First 1
+  if (-not [IO.File]::Exists($desktopLnk) -and [IO.Directory]::Exists($desktop)) {
+    $nested = Get-ChildItem -LiteralPath $desktop -Directory -ErrorAction SilentlyContinue |
+      ForEach-Object { Join-Path $_.FullName 'Antigravity.lnk' } |
+      Where-Object { [IO.File]::Exists($_) } | Select-Object -First 1
     if ($nested) { $desktopLnk = $nested }
   }
-
-  $startMenuRoot = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
-  $startLnk = @(
-    (Join-Path $startMenuRoot 'Antigravity.lnk'),
-    (Join-Path $startMenuRoot 'Antigravity\Antigravity.lnk')
-  ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-  if (-not $startLnk) { $startLnk = Join-Path $startMenuRoot 'Antigravity.lnk' }
-
-  $legacyTargets = @(
-    @{ Name = '桌面快捷方式'; Lnk = $desktopLnk; Bak = (Join-Path $backupDir 'Antigravity.desktop.lnk.bak') },
-    @{ Name = '开始菜单快捷方式'; Lnk = $startLnk; Bak = (Join-Path $backupDir 'Antigravity.startmenu.lnk.bak') }
-  )
-
-  foreach ($t in $legacyTargets) {
-    if ($t.Lnk -and (Test-Path -LiteralPath $t.Bak)) {
-      Copy-Item -LiteralPath $t.Bak -Destination $t.Lnk -Force
-      $line = "已恢复$($t.Name)：$($t.Lnk)"
-      $logs.Add($line)
-      if (-not $Gui) { Write-Output $line }
-      $restored++
+  $startRoot = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+  $startLnk = Join-Path $startRoot 'Antigravity.lnk'
+  $nestedStart = Join-Path $startRoot 'Antigravity\Antigravity.lnk'
+  if (-not [IO.File]::Exists($startLnk) -and [IO.File]::Exists($nestedStart)) { $startLnk = $nestedStart }
+  foreach ($target in @(
+    @{ key = 'desktop'; name = '桌面快捷方式'; lnk = $desktopLnk; bak = 'Antigravity.desktop.lnk.bak' },
+    @{ key = 'startmenu'; name = '开始菜单快捷方式'; lnk = $startLnk; bak = 'Antigravity.startmenu.lnk.bak' }
+  )) {
+    if ([IO.File]::Exists((Join-Path $backupDir $target.bak))) {
+      $entries[$target.key] = $target
     }
   }
+  return $entries
 }
 
-if ($restored -eq 0) {
-  $noneMsg = '未发现快捷方式备份文件，当前快捷方式无需恢复。'
-  if ($Gui -and (Get-Command Show-AgyDialog -ErrorAction SilentlyContinue)) {
-    [void](Show-AgyDialog -Badge '一键还原' -Title '无需恢复' -Message $noneMsg -PrimaryText '知道了')
-  } else {
-    Write-Output $noneMsg
+$lock = $null
+try {
+  if ([IO.Directory]::Exists($backupDir)) {
+    $lock = Open-ShortcutLock $backupDir
+    if ([IO.File]::Exists($manifestPath)) {
+      $manifest = Read-ShortcutManifest $manifestPath
+    } else {
+      $manifest = Get-LegacyEntries
+      if ($manifest.Count) { Write-ShortcutManifest $manifestPath $manifest }
+    }
+    foreach ($key in @($manifest.Keys)) {
+      $entry = $manifest[$key]
+      try {
+        $lnk = [string]$entry.lnk
+        $created = $entry.created -eq $true
+        if ($entry.bak) {
+          $backup = Join-Path $backupDir $entry.bak
+          if (-not [IO.File]::Exists($backup)) { throw "缺少备份：$backup" }
+          # Older repeat installs sometimes backed up the wallpaper wrapper itself.
+          if (-not $entry.exe) {
+            $oldLink = Get-ShortcutDetails $wshell $backup
+            $created = Test-WallpaperShortcut $oldLink $vbsPath
+          }
+        } elseif (-not $created) {
+          throw '没有可用的原始备份。'
+        }
+        if ($created) {
+          if ([IO.File]::Exists($lnk)) {
+            $current = Get-ShortcutDetails $wshell $lnk
+            if (Test-WallpaperShortcut $current $vbsPath) {
+              [IO.File]::Delete($lnk)
+            } else {
+              $logs.Add("已保留用户替换的图标：$lnk")
+            }
+          }
+        } else {
+          $matches = [IO.File]::Exists($lnk) -and [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals(
+            [IO.File]::ReadAllBytes($lnk), [IO.File]::ReadAllBytes($backup))
+          if (-not $matches) { Copy-Item -LiteralPath $backup -Destination $lnk -Force }
+        }
+        $manifest.Remove($key)
+        try { Write-ShortcutManifest $manifestPath $manifest } catch { $manifest[$key] = $entry; throw }
+        if ($entry.bak -and -not ($manifest.Values | Where-Object { $_.bak -eq $entry.bak })) {
+          Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+        }
+        $logs.Add("已完成还原：$lnk")
+      } catch {
+        $failures.Add("$($entry.lnk) — $($_.Exception.Message)")
+      }
+    }
   }
-} elseif ($Gui -and (Get-Command Show-AgyDialog -ErrorAction SilentlyContinue)) {
-  [void](Show-AgyDialog `
-    -Badge '一键还原完成' `
-    -Title '已恢复原版快捷方式' `
-    -Message ($logs -join "`n") `
-    -Hint 'Antigravity 本体文件从未被修改；如需彻底卸载，直接删除本文件夹即可。' `
-    -PrimaryText '好的')
+} catch {
+  $failures.Add($_.Exception.Message)
+} finally {
+  if ($lock) { $lock.Dispose() }
+}
+
+if ($failures.Count -gt 0) {
+  $msg = (@($logs.ToArray()) + @($failures.ToArray())) -join [Environment]::NewLine
+  if ($Gui) {
+    [void](Show-AgyDialog -Title '仍有快捷方式待还原' -Message $msg -Hint '请保留项目和备份目录。解除占用或恢复写权限后，再运行还原程序。' -PrimaryText '知道了')
+  } else {
+    $logs | Write-Output
+    $failures | ForEach-Object { Write-Warning $_ }
+  }
+  exit 1
+}
+if ($logs.Count -eq 0) { $logs.Add('没有需要还原的快捷方式。') }
+if ($Gui) {
+  [void](Show-AgyDialog -Badge '一键还原完成' -Title '快捷方式还原完成' -Message ($logs -join [Environment]::NewLine) -Hint '删除项目目录前，请先备份要保留的壁纸、开机视频与配置。' -PrimaryText '好的')
+} else {
+  $logs | Write-Output
 }

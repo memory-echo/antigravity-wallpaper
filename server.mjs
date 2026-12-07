@@ -21,6 +21,8 @@ import {
   fileExists,
   readJsonBomSafe,
   scanWallpapersFromDisk,
+  buildWallpaperListing,
+  saveSceneRating,
 } from './lib/wallpaper-scanner.mjs';
 
 if (typeof globalThis.WebSocket !== 'function') {
@@ -29,7 +31,8 @@ if (typeof globalThis.WebSocket !== 'function') {
 }
 
 const API_TOKEN = crypto.randomBytes(24).toString('hex');
-const INJECT_VERSION = 10;
+const INJECT_VERSION = 11;
+const CLIENT_SESSION = crypto.randomUUID();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -95,6 +98,9 @@ async function cleanupOrphanTempFiles() {
       const isSceneStatus = entry.isFile() && name.startsWith('agy_scene_status_') && (name.endsWith('.json') || name.endsWith('.json.tmp'));
       if (!isSceneTempDir && !isSceneStatus) continue;
       const full = path.join(tmpRoot, name);
+      // Other installs and running recorders share the OS temp directory.
+      const stat = await fsp.stat(full).catch(() => null);
+      if (!stat || Date.now() - stat.mtimeMs < 24 * 60 * 60 * 1000) continue;
       if (isSceneTempDir) {
         await fsp.rm(full, { recursive: true, force: true }).catch(() => {});
       } else {
@@ -110,7 +116,9 @@ async function cleanupOrphanTempFiles() {
     const rootEntries = await fsp.readdir(__dirname, { withFileTypes: true });
     for (const entry of rootEntries) {
       if (entry.isFile() && /^config\.json\.\d+\.\d+\.tmp$/i.test(entry.name)) {
-        await fsp.unlink(path.join(__dirname, entry.name)).catch(() => {});
+        const full = path.join(__dirname, entry.name);
+        const stat = await fsp.stat(full).catch(() => null);
+        if (stat && Date.now() - stat.mtimeMs > 60_000) await fsp.unlink(full).catch(() => {});
       }
     }
   } catch {
@@ -467,11 +475,30 @@ async function detectSteamEnv(forceRefresh = false) {
   return cachedSteamEnv;
 }
 
-async function scanWallpapers() {
+let currentScan = null;
+let scannedKey = '';
+
+function scanWallpapers(refresh = true) {
+  const { workshopDir, workshopScope } = config;
+  const key = JSON.stringify([workshopDir, workshopScope]);
+  if (!refresh && currentScan?.key === key) return currentScan.promise;
+  if (!refresh && !currentScan && scannedKey === key) return Promise.resolve(buildWallpaperListing(wallpaperList, config, lastScanInfo));
+  const previous = currentScan?.promise || Promise.resolve();
+  const scan = { key };
+  scan.promise = previous.catch(() => {}).then(async () => {
+    const result = await scanLibrary(workshopDir, workshopScope);
+    scannedKey = key;
+    return result;
+  }).finally(() => { if (currentScan === scan) currentScan = null; });
+  currentScan = scan;
+  return scan.promise;
+}
+
+async function scanLibrary(workshopDir, workshopScope) {
   const steamEnv = await detectSteamEnv(true);
   let targetWorkshopDirs = [];
-  if (config.workshopDir && (await dirExists(config.workshopDir))) {
-    targetWorkshopDirs = [config.workshopDir];
+  if (workshopDir && (await dirExists(workshopDir))) {
+    targetWorkshopDirs = [workshopDir];
   } else {
     targetWorkshopDirs = steamEnv.workshopDirs || [];
   }
@@ -487,7 +514,7 @@ async function scanWallpapers() {
     customDir: CUSTOM_DIR,
     customThumbsDir: CUSTOM_THUMBS_DIR,
     workshopDirs: targetWorkshopDirs,
-    workshopScope: config.workshopScope || 'current-account',
+    workshopScope,
     activeSteamAccount: steamEnv.activeSteamAccount,
     wallpaperEngineConfigPath: steamEnv.wallpaperEngineConfigPath,
     winUsername,
@@ -496,79 +523,7 @@ async function scanWallpapers() {
   wallpaperList = result.items;
   wallpaperMap = result.map;
   lastScanInfo = result.scanInfo;
-  return getWallpapersResponse();
-}
-
-function getWallpapersResponse() {
-  const hideAdult = Boolean(config.hideAdult);
-  const hiddenSet = new Set(Array.isArray(config.hiddenIds) ? config.hiddenIds : []);
-  let videoCount = 0;
-  let webCount = 0;
-  let customCount = 0;
-  let sceneCount = 0;
-  let hiddenAdultPlayable = 0;
-  let hiddenAdultScene = 0;
-  let hiddenByUser = 0;
-
-  const visibleItems = [];
-  const hiddenItems = [];
-  for (const item of wallpaperList) {
-    if (hiddenSet.has(item.id)) {
-      hiddenByUser++;
-      hiddenItems.push(toPublicItem(item));
-      continue;
-    }
-    if (hideAdult && item.isAdult) {
-      if (item.kind === 'scene') hiddenAdultScene++;
-      else hiddenAdultPlayable++;
-      continue;
-    }
-    visibleItems.push(toPublicItem(item));
-    if (item.source === 'custom') customCount++;
-    else if (item.kind === 'video') videoCount++;
-    else if (item.kind === 'web') webCount++;
-    else if (item.kind === 'scene') sceneCount++;
-  }
-
-  return {
-    items: visibleItems,
-    hiddenItems,
-    counts: {
-      total: customCount + videoCount + webCount,
-      video: videoCount,
-      web: webCount,
-      custom: customCount,
-      scene: sceneCount,
-      hiddenAdult: hiddenAdultPlayable + hiddenAdultScene,
-      hiddenAdultPlayable,
-      hiddenAdultScene,
-      hiddenByUser,
-      hideAdult,
-    },
-    scanInfo: lastScanInfo,
-  };
-}
-
-function toPublicItem(item) {
-  return {
-    id: item.id,
-    workshopId: item.workshopId || null,
-    source: item.source,
-    kind: item.kind,
-    title: item.title,
-    fileName: item.fileName,
-    ext: item.ext,
-    rating: item.rating || '',
-    isAdult: Boolean(item.isAdult),
-    hasThumb: item.hasThumb,
-    thumbUrl: item.thumbUrl,
-    mediaUrl: item.mediaUrl,
-    recordedId: item.recordedId || null,
-    hasTimeSlots: Boolean(item.hasTimeSlots),
-    timeSlotCount: item.timeSlotCount || 0,
-    slots: item.slots || null,
-    rescuedByWeConfig: Boolean(item.rescuedByWeConfig),
-  };
+  return buildWallpaperListing(wallpaperList, config, lastScanInfo);
 }
 
 async function scanSplash() {
@@ -619,7 +574,6 @@ class CdpSession {
     this.closed = false;
     this.inFlight = false;
     this.lastBoundsSync = 0;
-    this.registeredScriptId = '';
   }
 
   connect() {
@@ -661,7 +615,7 @@ class CdpSession {
           p.reject(new Error('WebSocket closed'));
         }
         this.pending.clear();
-        attachedTargets.delete(this.targetId);
+        if (attachedTargets.get(this.targetId) === this) attachedTargets.delete(this.targetId);
       });
 
       ws.addEventListener('error', (err) => {
@@ -699,7 +653,8 @@ class CdpSession {
           loaded: Boolean(window.__AGY_WP_LOADED__),
           ver: window.__AGY_WP_VERSION__ || 0,
           hasHost: Boolean(document.getElementById('agy-wp-host')),
-          textLen: document.body ? (document.body.innerText || '').trim().length : 0,
+          session: window.__AGY_WP_SESSION__,
+          hasContent: ${this.ready ? 'true' : "Boolean(document.body?.innerText?.trim())"},
           bounds: { left, top, width, height },
           physicalBounds: {
             left: Math.round(left * dpr),
@@ -725,45 +680,30 @@ class CdpSession {
         // runtime might not be enabled yet
       }
 
-      if (!v || !v.loaded || !v.hasHost || v.ver !== INJECT_VERSION) {
+      if (!v || v.rs === 'loading') {
+        this.ready = this.injected = false;
+        return;
+      }
+      if (!v.loaded || !v.hasHost || v.ver !== INJECT_VERSION || v.session !== CLIENT_SESSION) {
+        this.ready = this.injected = false;
         await this.send('Page.enable');
         await this.send('Runtime.enable');
         await this.send('Page.setBypassCSP', { enabled: true });
-
-        if (this.registeredScriptId) {
-          await this.send('Page.removeScriptToEvaluateOnNewDocument', {
-            identifier: this.registeredScriptId,
-          }).catch(() => {});
-          this.registeredScriptId = '';
-        }
-
         const clientSrc = await fsp.readFile(CLIENT_INJECT_PATH, 'utf8');
-        const bootstrap = {
-          serverUrl: `http://127.0.0.1:${config.serverPort}`,
-          apiToken: API_TOKEN,
-          config,
-        };
-        const payload = `window.__AGY_WP_BOOTSTRAP__ = ${JSON.stringify(bootstrap)};\n${clientSrc}`;
-
-        const addRes = await this.send('Page.addScriptToEvaluateOnNewDocument', { source: payload });
-        if (addRes && addRes.identifier) {
-          this.registeredScriptId = addRes.identifier;
-        }
-        const evalRes = await this.send('Runtime.evaluate', { expression: payload, awaitPromise: false });
-        if (evalRes && evalRes.exceptionDetails) {
-          logError(`Inject exception on ${this.url}: ${JSON.stringify(evalRes.exceptionDetails)}`);
-        }
-        this.injected = true;
-        await new Promise((r) => setTimeout(r, 200));
-        v = await this.probePage().catch(() => null);
+        const boot = { serverUrl: `http://127.0.0.1:${config.serverPort}`, apiToken: API_TOKEN, session: CLIENT_SESSION, config };
+        // Bind only the currently verified top-level document, with fresh settings on each navigation.
+        const payload = `if (window === window.top && location.href === ${JSON.stringify(this.url)}) {
+          window.__AGY_WP_BOOTSTRAP__ = ${JSON.stringify(boot)};
+          ${clientSrc}
+        }`;
+        const result = await this.send('Runtime.evaluate', { expression: payload });
+        if (result.exceptionDetails) throw new Error(result.exceptionDetails.text || 'Wallpaper UI initialization failed');
+        v = await this.probePage();
       }
 
-      if (v && v.loaded && v.hasHost) {
-        this.injected = true;
-      }
-
-      if (v && v.rs === 'complete' && v.hasHost && v.textLen > 0) {
-        this.ready = true;
+      this.injected = Boolean(v?.hasHost && v.session === CLIENT_SESSION && v.ver === INJECT_VERSION);
+      this.ready = Boolean(this.injected && v.rs === 'complete' && v.hasContent);
+      if (this.ready) {
         if (v.bounds && v.bounds.width >= 400 && v.bounds.height >= 300) {
           const cur = config.windowBounds;
           const curP = config.physicalBounds;
@@ -796,10 +736,10 @@ class CdpSession {
   }
 
   async pushConfig(nextCfg) {
-    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.injected || this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     try {
       await this.send('Runtime.evaluate', {
-        expression: `window.__AGY_WP_APPLY__ && window.__AGY_WP_APPLY__(${JSON.stringify(nextCfg)})`,
+        expression: `if (location.href === ${JSON.stringify(this.url)} && window.__AGY_WP_SESSION__ === ${JSON.stringify(CLIENT_SESSION)}) window.__AGY_WP_APPLY__?.(${JSON.stringify(nextCfg)})`,
         awaitPromise: false,
       });
     } catch {
@@ -843,9 +783,20 @@ async function pollCdp() {
     const targets = await fetchJsonWithTimeout(`http://127.0.0.1:${config.cdpPort}/json/list`, 1200);
     const validTargets = Array.isArray(targets) ? targets.filter(isMainAntigravityPage) : [];
 
+    const validIds = new Set(validTargets.map(t => t.id));
+    for (const [id, session] of attachedTargets) {
+      if (!validIds.has(id)) {
+        session.ws?.close();
+        attachedTargets.delete(id);
+      }
+    }
     for (const t of validTargets) {
       if (attachedTargets.has(t.id)) {
         const existing = attachedTargets.get(t.id);
+        if (existing.url !== t.url) {
+          existing.url = t.url;
+          existing.ready = existing.injected = false;
+        }
         existing.title = t.title || existing.title;
         existing.ensureInjectedAndReady();
         continue;
@@ -856,7 +807,7 @@ async function pollCdp() {
         .then(() => session.ensureInjectedAndReady())
         .catch((err) => {
           logError(`CDP connect failed (${t.url}): ${err.message}`);
-          attachedTargets.delete(t.id);
+          if (attachedTargets.get(t.id) === session) attachedTargets.delete(t.id);
         });
     }
   } catch {
@@ -1008,17 +959,16 @@ function sanitizeSceneFileTitle(title, fallback) {
   return cleaned || String(fallback || 'scene');
 }
 
-async function readSceneJobStatus() {
-  if (sceneJob.statusFile) {
+async function readSceneJobStatus(job = sceneJob) {
+  const statusFile = job.statusFile;
+  if (statusFile && job.active && job.stage !== 'cancelled') {
     try {
-      const data = await readJsonBomSafe(sceneJob.statusFile);
-      if (data && typeof data === 'object') {
-        if (sceneJob.active || data.stage === 'done' || data.stage === 'error') {
-          sceneJob.stage = data.stage || sceneJob.stage;
-          sceneJob.progress = Number.isFinite(Number(data.progress)) ? Number(data.progress) : sceneJob.progress;
-          sceneJob.message = data.message || sceneJob.message;
-          if (data.error) sceneJob.error = data.error;
-        }
+      const data = await readJsonBomSafe(statusFile);
+      if (data && job.active && job.statusFile === statusFile && job.stage !== 'cancelled') {
+        job.stage = data.stage || job.stage;
+        job.progress = Number.isFinite(Number(data.progress)) ? Number(data.progress) : job.progress;
+        job.message = data.message || job.message;
+        if (data.error) job.error = data.error;
       }
     } catch {
       // status file might be mid-write or not yet created
@@ -1026,19 +976,21 @@ async function readSceneJobStatus() {
   }
   return {
     ok: true,
-    active: sceneJob.active,
-    id: sceneJob.id,
-    title: sceneJob.title,
-    stage: sceneJob.stage,
-    progress: sceneJob.progress,
-    message: sceneJob.message,
-    error: sceneJob.error,
-    resultId: sceneJob.resultId,
+    active: job.active,
+    id: job.id,
+    title: job.title,
+    stage: job.stage,
+    progress: job.progress,
+    message: job.message,
+    error: job.error,
+    resultId: job.resultId,
   };
 }
 
+let sceneStarting = false;
+
 async function startSceneRecord({ id, duration = 14, autoApply = true, cleanHud = true, recordTimeSlots = true }) {
-  if (sceneJob.active) {
+  if (sceneStarting || sceneJob.active) {
     return {
       status: 409,
       payload: { ok: false, error: `正在录制「${sceneJob.title}」，请稍候或先取消。` },
@@ -1066,8 +1018,13 @@ async function startSceneRecord({ id, duration = 14, autoApply = true, cleanHud 
   const tempDir = path.join(os.tmpdir(), `agy_scene_rec_${stamp}`);
   const wantTimeSlots = recordTimeSlots !== false;
 
-  await fsp.mkdir(CUSTOM_DIR, { recursive: true });
-  await fsp.mkdir(CUSTOM_THUMBS_DIR, { recursive: true });
+  sceneStarting = true;
+  try {
+    await saveSceneRating(CUSTOM_DIR, item.workshopId, item);
+    await fsp.mkdir(CUSTOM_THUMBS_DIR, { recursive: true });
+  } finally {
+    sceneStarting = false;
+  }
 
   const psArgs = [
     '-NoProfile',
@@ -1118,61 +1075,54 @@ async function startSceneRecord({ id, duration = 14, autoApply = true, cleanHud 
     autoApply: autoApply !== false,
   };
 
-  child.on('exit', async (code) => {
-    const jobRef = sceneJob;
-    if (jobRef.child !== child) return;
-    jobRef.active = false;
-    jobRef.child = null;
-
-    // Read final status from file before cleanup
-    await readSceneJobStatus().catch(() => {});
-
-    const hasBundle = await dirExists(bundleDir);
-    const hasMp4 = await fileExists(outputMp4);
-    const useBundle = jobRef.recordTimeSlots ? hasBundle : (!hasMp4 && hasBundle);
-    if (code === 0 && (hasBundle || hasMp4)) {
-      if (!jobRef.recordTimeSlots && hasMp4 && hasBundle) {
-        await fsp.rm(bundleDir, { recursive: true, force: true }).catch(() => {});
+  const job = sceneJob;
+  child.once('error', err => { stderrBuf = err.message; });
+  child.once('close', async (code) => {
+    job.child = null;
+    try {
+      if (job.cancelCleanup) await job.cancelCleanup;
+      if (job.stage === 'cancelled') return;
+      await readSceneJobStatus(job);
+      job.statusFile = '';
+      const hasBundle = await dirExists(bundleDir);
+      const hasMp4 = await fileExists(outputMp4);
+      if (code !== 0 || (!hasBundle && !hasMp4)) {
+        throw new Error(job.error || stderrBuf.trim().split(/\r?\n/).filter(Boolean).pop() || `录制进程异常退出（代码 ${code}）`);
       }
+      const useBundle = hasBundle && (job.recordTimeSlots || !hasMp4);
+      if (!useBundle && hasBundle) await fsp.rm(bundleDir, { recursive: true, force: true });
       await scanWallpapers();
       const createdId = useBundle
         ? ('timevar:' + Buffer.from(bundleName, 'utf8').toString('base64url'))
         : ('custom:' + Buffer.from(fileName, 'utf8').toString('base64url'));
-      jobRef.stage = 'done';
-      jobRef.progress = 100;
-      jobRef.resultId = createdId;
-      jobRef.error = '';
-      jobRef.message = useBundle
-        ? `「${jobRef.title}」全天候时段录制完成，已自动入库！`
-        : `「${jobRef.title}」录制完成，已自动入库！`;
-      if (jobRef.autoApply) {
+      job.stage = 'done';
+      job.progress = 100;
+      job.resultId = createdId;
+      job.error = '';
+      job.message = useBundle
+        ? `「${job.title}」全天候时段录制完成，已自动入库！`
+        : `「${job.title}」录制完成，已自动入库！`;
+      if (job.autoApply) {
         try {
-          const saved = await saveConfig({ ...config, enabled: true, selectedId: createdId, timeSlotOverride: 'auto' });
-          await broadcastConfig(saved);
+          await saveConfig({ ...config, enabled: true, selectedId: createdId, timeSlotOverride: 'auto' });
+          await broadcastConfig(config);
         } catch (err) {
           logError(`Auto-apply recorded scene failed: ${err.message}`);
         }
       }
-    } else if (jobRef.stage !== 'cancelled') {
-      jobRef.stage = 'error';
-      jobRef.progress = 0;
-      if (!jobRef.error) {
-        jobRef.error = stderrBuf.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0] || `录制进程异常退出（代码 ${code}）`;
-      }
-      jobRef.message = '录制失败';
-      logError(`Scene record failed (${jobRef.id}): ${jobRef.error}`);
-    }
-
-    const sf = jobRef.statusFile;
-    const td = jobRef.tempDir;
-    jobRef.statusFile = '';
-    jobRef.tempDir = '';
-    if (sf) {
-      removePathWithRetry(sf, false);
-      removePathWithRetry(`${sf}.tmp`, false);
-    }
-    if (td) {
-      removePathWithRetry(td, true);
+    } catch (err) {
+      job.stage = 'error';
+      job.progress = 0;
+      job.error = err.message;
+      job.message = '录制失败';
+      logError(`Scene record failed (${job.id}): ${err.message}`);
+    } finally {
+      job.active = false;
+      job.statusFile = '';
+      job.tempDir = '';
+      removePathWithRetry(statusFile);
+      removePathWithRetry(`${statusFile}.tmp`);
+      removePathWithRetry(tempDir, true);
     }
   });
 
@@ -1191,51 +1141,42 @@ async function startSceneRecord({ id, duration = 14, autoApply = true, cleanHud 
 }
 
 async function cancelSceneRecord() {
-  const child = sceneJob.child;
-  const tempDirToClean = sceneJob.tempDir;
-  const statusFileToClean = sceneJob.statusFile;
-  sceneJob.stage = 'cancelled';
-  sceneJob.active = false;
-  sceneJob.progress = 0;
-  sceneJob.message = '已取消录制';
-  sceneJob.error = '';
+  const job = sceneJob;
+  const child = job.child;
+  if (job.cancelCleanup) {
+    await job.cancelCleanup;
+    return { ok: true, cancelled: true };
+  }
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) {
+    return { ok: true, cancelled: false };
+  }
 
-  if (child && child.pid) {
-    try {
-      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {
-        if (tempDirToClean) {
-          setTimeout(() => removePathWithRetry(tempDirToClean, true), 300).unref();
-        }
-        if (statusFileToClean) {
-          setTimeout(() => {
-            removePathWithRetry(statusFileToClean, false);
-            removePathWithRetry(`${statusFileToClean}.tmp`, false);
-          }, 300).unref();
-        }
+  job.stage = 'cancelled';
+  job.message = '已取消录制';
+  job.progress = 0;
+  job.error = '';
+  job.cancelCleanup = (async () => {
+    await new Promise((resolve, reject) => {
+      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, err => {
+        if (err && job.child && child.exitCode === null && child.signalCode === null) reject(err);
+        else resolve();
       });
-    } catch {}
-  } else {
-    if (tempDirToClean) removePathWithRetry(tempDirToClean, true);
-    if (statusFileToClean) {
-      removePathWithRetry(statusFileToClean, false);
-      removePathWithRetry(`${statusFileToClean}.tmp`, false);
+    });
+    const { wallpaperEngineExe } = await detectSteamEnv();
+    if (wallpaperEngineExe) {
+      await new Promise(resolve => execFile(wallpaperEngineExe,
+        ['-control', 'closeWallpaper', '-playInWindow', 'AGY_SCENE_REC'],
+        { windowsHide: true, timeout: 5000 }, resolve));
     }
+  })();
+  try {
+    await job.cancelCleanup;
+  } catch (err) {
+    job.cancelCleanup = null;
+    job.stage = 'recording';
+    job.message = '未能取消录制，请重试。';
+    throw err;
   }
-
-  // Always close any leftover WE preview window
-  const steamEnv = await detectSteamEnv();
-  const wePath = steamEnv.wallpaperEngineExe;
-  if (wePath && fs.existsSync(wePath)) {
-    try {
-      const c = spawn(wePath, ['-control', 'closeWallpaper', '-playInWindow', 'AGY_SCENE_REC'], {
-        windowsHide: true,
-        detached: true,
-        stdio: 'ignore',
-      });
-      c.unref();
-    } catch {}
-  }
-
   return { ok: true, cancelled: true };
 }
 
@@ -1259,7 +1200,7 @@ const server = http.createServer(async (req, res) => {
 
     // Public minimal health & readiness checks (used by launch.ps1 & splash.ps1)
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, pid: process.pid, version: '1.1.0' });
+      return sendJson(res, 200, { ok: true, app: 'antigravity-wallpaper', pid: process.pid, version: '1.1.0' });
     }
 
     if (req.method === 'GET' && pathname === '/api/ready') {
@@ -1298,21 +1239,18 @@ const server = http.createServer(async (req, res) => {
       }
       const saved = await saveConfig(next);
       if (saved.workshopScope !== prevScope || saved.workshopDir !== prevWorkshopDir) {
-        await scanWallpapers();
+        await scanWallpapers(false);
       }
-      await broadcastConfig(saved);
-      return sendJson(res, 200, saved);
+      await broadcastConfig(config);
+      return sendJson(res, 200, config);
     }
 
     if (req.method === 'GET' && pathname === '/api/wallpapers') {
       if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
         return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
       }
-      if (reqUrl.searchParams.get('refresh') === '1' || wallpaperList.length === 0) {
-        const result = await scanWallpapers();
-        return sendJson(res, 200, result);
-      }
-      return sendJson(res, 200, getWallpapersResponse());
+      const result = await scanWallpapers(reqUrl.searchParams.get('refresh') === '1');
+      return sendJson(res, 200, result);
     }
 
     if (req.method === 'GET' && pathname === '/api/scene/status') {
@@ -1542,7 +1480,10 @@ async function checkExistingServer() {
     const timer = setTimeout(() => controller.abort(), 800);
     const resp = await fetch(`http://127.0.0.1:${config.serverPort}/api/health`, { signal: controller.signal });
     clearTimeout(timer);
-    if (resp.ok) return true;
+    if (resp.ok) {
+      const info = await resp.json();
+      return info?.ok === true && info.pid > 0 && (info.app === 'antigravity-wallpaper' || (!info.app && info.version === '1.1.0'));
+    }
   } catch {
     return false;
   }
@@ -1561,8 +1502,7 @@ server.on('error', async (err) => {
 });
 
 await trimLogIfOversized(LOG_PATH);
-await cleanupOrphanTempFiles();
-await scanWallpapers();
 server.listen(config.serverPort, '127.0.0.1', () => {
+  cleanupOrphanTempFiles().catch(err => logError(err.message));
   startLoops();
 });

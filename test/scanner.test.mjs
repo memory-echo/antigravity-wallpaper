@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { scanWallpapersFromDisk } from '../lib/wallpaper-scanner.mjs';
+import { buildWallpaperListing, saveSceneRating, scanWallpapersFromDisk } from '../lib/wallpaper-scanner.mjs';
 
 async function writeFileEnsured(filePath, content) {
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
@@ -150,4 +150,40 @@ test('scanWallpapersFromDisk scans multiple Steam libraries, filters other accou
   } finally {
     await fsp.rm(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('converted Scenes inherit ratings in Custom Only and keep them when their source goes offline', async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'agy-recording-'));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const customDir = path.join(root, 'custom');
+  const workshopDir = path.join(root, 'Workshop');
+  const args = { customDir, customThumbsDir: path.join(customDir, '.thumbs'), workshopDirs: [workshopDir], workshopScope: 'custom-only' };
+  await writeFileEnsured(path.join(customDir, 'family.jpg'), 'photo');
+  await writeFileEnsured(path.join(customDir, 'Scene_1001_Lake.mp4'), 'video');
+  await writeFileEnsured(path.join(customDir, 'Scene_1002_Mountains.mp4'), 'offline recording');
+  const bundle = path.join(customDir, 'Lake.timevar');
+  await writeFileEnsured(path.join(bundle, 'manifest.json'), JSON.stringify({ workshopId: '1001', slots: [{ key: 'day', file: 'day.mp4' }] }));
+  await writeFileEnsured(path.join(bundle, 'day.mp4'), 'video');
+  const localBundle = path.join(customDir, 'Local.timevar');
+  await writeFileEnsured(path.join(localBundle, 'manifest.json'), JSON.stringify({ slots: [{ key: 'day', file: 'day.mp4' }] }));
+  await writeFileEnsured(path.join(localBundle, 'day.mp4'), 'local video');
+  await writeFileEnsured(path.join(workshopDir, '1001', 'project.json'), JSON.stringify({ type: 'scene', title: 'Lake', contentrating: 'Mature' }));
+
+  const first = await scanWallpapersFromDisk(args);
+  assert.equal(first.items.filter(i => i.workshopId === '1001' && i.isAdult).length, 2);
+  await fsp.rm(workshopDir, { recursive: true });
+  const { items, scanInfo } = await scanWallpapersFromDisk(args);
+  const adult = items.find(i => i.kind === 'timevar' && i.workshopId === '1001');
+  const hiddenIds = [adult.id];
+  const filtered = buildWallpaperListing(items, { hideAdult: true, hiddenIds }, scanInfo);
+  assert.deepEqual(filtered.items.map(i => i.fileName).sort(), ['Local.timevar', 'family.jpg']);
+  assert.deepEqual(filtered.hiddenItems, []);
+  assert.equal(filtered.counts.hiddenAdult, 3);
+  const all = buildWallpaperListing(items, { hideAdult: false, hiddenIds }, scanInfo);
+  assert.deepEqual(all.hiddenItems.map(i => i.id), hiddenIds);
+  assert.equal(all.items.find(i => i.workshopId === '1002').rating, 'unverified');
+
+  await saveSceneRating(customDir, '1002', { isAdult: false, rating: 'everyone' });
+  const final = await scanWallpapersFromDisk(args);
+  assert.equal(buildWallpaperListing(final.items, { hideAdult: true, hiddenIds }, final.scanInfo).items.length, 3);
 });
