@@ -138,7 +138,12 @@ if (Test-Path -LiteralPath $configPath) {
 $launchProfile = $null
 if ($ShortcutKey) {
   $manifestPath = Join-Path $root 'backup\shortcuts.json'
-  $manifest = Read-ShortcutManifest $manifestPath
+  try {
+    $manifest = Read-ShortcutManifest $manifestPath
+  } catch {
+    [void](Show-NiceNotice -Title '快捷方式绑定清单无法读取' -Message $_.Exception.Message -Hint '请检查 backup\shortcuts.json，或重新运行 install-shortcut.vbs 修复绑定后再试。')
+    exit 1
+  }
   $launchProfile = $manifest[$ShortcutKey]
   if (-not $launchProfile) {
     [void](Show-NiceNotice -Title '找不到这个快捷方式的绑定记录' -Message '请重新运行 install-shortcut.vbs 后再打开。')
@@ -194,14 +199,22 @@ if ($needsRestart) {
   if ($choice -ne 'primary') { exit 0 }
 }
 
+$startedHelper = $null
 if ($serviceState -ne 'ready') {
   try {
     $helper = Start-Process -FilePath $nodeExe -ArgumentList ('"{0}"' -f $serverScript) -WorkingDirectory $root -WindowStyle Hidden -PassThru
+    $startedHelper = $helper
     $deadline = [DateTime]::UtcNow.AddSeconds(12)
     do {
       $serviceState = Get-WallpaperServiceState
       if ($serviceState -eq 'ready') { break }
-      if ($helper.HasExited -or $serviceState -eq 'foreign') { throw "本地服务未能在端口 $serverPort 就绪。" }
+      if ($helper.HasExited) {
+        # Another concurrent launch may have just bound the port and made our helper exit 0 on EADDRINUSE.
+        $serviceState = Get-WallpaperServiceState
+        if ($serviceState -eq 'ready') { break }
+        throw "本地服务未能在端口 $serverPort 就绪。"
+      }
+      if ($serviceState -eq 'foreign') { throw "本地服务未能在端口 $serverPort 就绪。" }
       Start-Sleep -Milliseconds 180
     } while ([DateTime]::UtcNow -lt $deadline)
     if ($serviceState -ne 'ready') { throw "等待本地服务端口 $serverPort 超时。" }
@@ -224,7 +237,12 @@ if ($needsRestart) {
     } while ($stillRunning -and [DateTime]::UtcNow -lt $deadline)
     if ($stillRunning) {
       $choice = Show-NiceNotice -Title '正在等待编辑器退出' -Message '请处理编辑器的保存提示，或自行关闭剩余窗口。' -PrimaryText '继续等待' -SecondaryText '取消重启'
-      if ($choice -ne 'primary') { exit 0 }
+      if ($choice -ne 'primary') {
+        if ($startedHelper -and (-not $startedHelper.HasExited)) {
+          try { Stop-Process -Id $startedHelper.Id -ErrorAction SilentlyContinue } catch {}
+        }
+        exit 0
+      }
     }
   }
   $isAgRunning = $false

@@ -62,6 +62,7 @@
     wallpapers: [],
     libraryLoaded: false,
     libraryError: false,
+    saveError: false,
     hiddenWallpapers: [],
     counts: { total: 0, video: 0, web: 0, custom: 0, scene: 0, hiddenAdult: 0, hiddenByUser: 0, hideAdult: true },
     scanInfo: null,
@@ -989,7 +990,10 @@
     applyCssVars(state.config);
     updateBackgroundMedia();
     syncUiControls();
-    if (prevHideAdult !== nextHideAdult) renderGrid();
+    if (prevHideAdult !== nextHideAdult) {
+      renderGrid();
+      renderMetaLine();
+    }
     if (prevHideAdult !== nextHideAdult || prevScope !== nextScope || prevDir !== state.config.workshopDir || prevHidden.length !== nextHidden.length || prevHidden.some((id, i) => id !== nextHidden[i]) || missingSelected) {
       if (missingSelected) lastMissingRefetchId = selId;
       loadWallpapers(false);
@@ -1008,9 +1012,13 @@
     applyCssVars(state.config);
     updateBackgroundMedia();
     syncUiControls();
-    if ('hideAdult' in patch) renderGrid();
+    if ('hideAdult' in patch) {
+      renderGrid();
+      renderMetaLine();
+    }
 
     const flush = () => {
+      let succeeded = true;
       saveQueue = saveQueue.then(async () => {
         const changes = pendingPatch;
         if (disposed || !Object.keys(changes).length) return;
@@ -1023,18 +1031,25 @@
             body: JSON.stringify(changes),
           });
           if (!response.ok) throw new Error(String(response.status));
+          if (state.saveError) {
+            state.saveError = false;
+            if (!disposed) renderMetaLine();
+          }
         } catch {
+          succeeded = false;
           pendingPatch = { ...changes, ...pendingPatch };
-          if (!disposed && refs.metaLine) refs.metaLine.textContent = '设置尚未保存，请检查壁纸服务后重试。';
+          state.saveError = true;
+          if (!disposed) renderMetaLine();
         } finally {
           inFlightPatch = {};
         }
       });
-      return saveQueue;
+      return saveQueue.then(() => succeeded);
     };
     clearTimeout(saveDebounce);
-    if (immediate) await flush();
-    else saveDebounce = setTimeout(flush, 160);
+    if (immediate) return await flush();
+    saveDebounce = setTimeout(flush, 160);
+    return true;
   }
 
   async function syncCurrentConfig() {
@@ -2093,9 +2108,9 @@
             <span class="meta" id="metaLine"></span>
           </div>
           <div class="head-actions">
-            <button class="icon-btn" id="pauseBtn" title="暂停/播放动态背景">暂停</button>
-            <button class="switch" id="enableSwitch" title="启用/关闭壁纸"></button>
-            <button class="icon-btn round" id="closeBtn" title="收起">×</button>
+            <button class="icon-btn" id="pauseBtn" type="button" title="暂停/播放动态背景">暂停</button>
+            <button class="switch" id="enableSwitch" type="button" role="switch" aria-checked="true" aria-label="启用或关闭壁纸" title="启用/关闭壁纸"></button>
+            <button class="icon-btn round" id="closeBtn" type="button" aria-label="收起壁纸面板" title="收起">×</button>
           </div>
         </div>
 
@@ -2132,7 +2147,7 @@
               <span title="也隐藏无法确认来源分级的旧录制">隐藏成人/敏感内容</span>
               <span class="filter-badge" id="adultBadge">安全过滤</span>
             </div>
-            <button class="switch" id="hideAdultSwitch" title="切换是否隐藏 Mature / Questionable 内容"></button>
+            <button class="switch" id="hideAdultSwitch" type="button" role="switch" aria-checked="true" aria-label="隐藏成人或敏感内容" title="切换是否隐藏 Mature / Questionable 内容"></button>
           </div>
           <div class="rec-banner" id="recBanner"></div>
           <div class="timevar-bar" id="timevarBar"></div>
@@ -2322,8 +2337,8 @@
     });
 
     refs.hideAdultSwitch.addEventListener('click', async () => {
-      await savePatch({ hideAdult: !state.config.hideAdult }, true);
-      await loadWallpapers(false);
+      const ok = await savePatch({ hideAdult: !state.config.hideAdult }, true);
+      if (ok) await loadWallpapers(false);
     });
 
     refs.pauseBtn.addEventListener('click', () => {
@@ -2362,8 +2377,8 @@
         if (!btn || !btn.dataset.scope) return;
         const nextScope = btn.dataset.scope;
         if (nextScope === state.config.workshopScope) return;
-        await savePatch({ workshopScope: nextScope }, true);
-        await loadWallpapers(false);
+        const ok = await savePatch({ workshopScope: nextScope }, true);
+        if (ok) await loadWallpapers(false);
       });
     }
 
@@ -2447,11 +2462,12 @@
   }
 
   function togglePanel(force) {
+    const wasOpen = state.panelOpen;
     state.panelOpen = typeof force === 'boolean' ? force : !state.panelOpen;
     refs.panel.classList.toggle('open', state.panelOpen);
     refs.triggerBtn.classList.toggle('active', state.panelOpen);
     refs.triggerBtn.setAttribute('aria-expanded', String(state.panelOpen));
-    if (!state.panelOpen) refs.triggerBtn.focus();
+    if (wasOpen && !state.panelOpen) refs.triggerBtn.focus();
     if (state.panelOpen) {
       syncHostThemeClass();
       positionTriggerAndPanel();
@@ -2465,8 +2481,10 @@
     if (!refs.enableSwitch) return;
     const c = state.config;
     refs.enableSwitch.classList.toggle('on', Boolean(c.enabled));
+    refs.enableSwitch.setAttribute('aria-checked', String(Boolean(c.enabled)));
     if (refs.hideAdultSwitch) {
       refs.hideAdultSwitch.classList.toggle('on', Boolean(c.hideAdult));
+      refs.hideAdultSwitch.setAttribute('aria-checked', String(Boolean(c.hideAdult)));
     }
     const selected = resolveSelectedWallpaper();
     const canPause = c.enabled && (selected?.kind === 'video' || selected?.kind === 'timevar') && selected.ext !== '.gif';
@@ -2610,12 +2628,16 @@
 
   function renderMetaLine() {
     if (!refs.metaLine) return;
-    const total = state.counts.total || 0;
-    const scene = state.counts.scene || 0;
-    const parts = [];
-    if (total > 0) parts.push(`可用 ${total}`);
-    if (scene > 0) parts.push(`场景 ${scene}`);
-    refs.metaLine.textContent = parts.join(' · ');
+    if (state.saveError) {
+      refs.metaLine.textContent = '设置尚未保存，请检查壁纸服务后重试。';
+    } else {
+      const total = state.counts.total || 0;
+      const scene = state.counts.scene || 0;
+      const parts = [];
+      if (total > 0) parts.push(`可用 ${total}`);
+      if (scene > 0) parts.push(`场景 ${scene}`);
+      refs.metaLine.textContent = parts.join(' · ');
+    }
     if (refs.adultBadge) {
       const hide = Boolean(state.config.hideAdult);
       const hidden = state.counts.hiddenAdult || 0;

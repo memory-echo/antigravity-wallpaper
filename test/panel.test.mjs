@@ -35,8 +35,19 @@ async function exercisePanel() {
     check(!surface.hasAttribute('data-agy-zone'), 'host color change is respected');
     button('triggerBtn').click();
     check(button('triggerBtn').getAttribute('aria-expanded') === 'true', 'keyboard-compatible panel activation');
+    check(button('enableSwitch').getAttribute('role') === 'switch' && button('enableSwitch').getAttribute('aria-checked') === 'true', 'enable switch aria-checked');
+    check(button('hideAdultSwitch').getAttribute('role') === 'switch', 'hideAdult switch role');
     check(shadow.querySelector('.card-select')?.tagName === 'BUTTON', 'keyboard-compatible card');
     check(button('pauseBtn').disabled, 'image pause unavailable');
+
+    window.fixtureFailConfigPost = true;
+    button('enableSwitch').click();
+    await wait(60);
+    check(button('metaLine').textContent.includes('设置尚未保存'), 'save failure surfaces error banner');
+    window.fixtureFailConfigPost = false;
+    button('enableSwitch').click();
+    await wait(60);
+    check(!button('metaLine').textContent.includes('设置尚未保存'), 'subsequent save clears error banner');
 
     button('searchInput').value = 'no-such-wallpaper';
     button('searchInput').dispatchEvent(new Event('input'));
@@ -89,7 +100,10 @@ test('wallpaper panel uses current settings, stable surfaces and actionable empt
     "  const endpoint = new URL(url).pathname;",
     "  window.fixtureTokens.push(init.headers?.['X-Agy-Token']);",
     "  let body = {};",
-    "  if (endpoint.endsWith('/api/config')) body = {selectedId:'photo', enabled:true, themeMode:'light'};",
+    "  if (endpoint.endsWith('/api/config')) {",
+    "    if (init.method === 'POST' && window.fixtureFailConfigPost) return new Response('fail', { status: 500 });",
+    "    body = {selectedId:'photo', enabled:true, themeMode:'light'};",
+    "  }",
     "  if (endpoint.endsWith('/api/wallpapers')) body = {items:window.fixtureItems, hiddenItems:[], counts:{}};",
     "  if (endpoint.endsWith('/api/open-folder')) window.fixtureOpenedFolder = JSON.parse(init.body).target;",
     "  return new Response(JSON.stringify(body));",

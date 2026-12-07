@@ -22,6 +22,7 @@ import {
   readJsonBomSafe,
   scanWallpapersFromDisk,
   buildWallpaperListing,
+  isBlockedByContentFilter,
   saveSceneRating,
 } from './lib/wallpaper-scanner.mjs';
 
@@ -993,12 +994,12 @@ async function startSceneRecord({ id, duration = 14, autoApply = true, cleanHud 
   if (sceneStarting || sceneJob.active) {
     return {
       status: 409,
-      payload: { ok: false, error: `正在录制「${sceneJob.title}」，请稍候或先取消。` },
+      payload: { ok: false, error: `正在录制「${sceneJob.title || '场景壁纸'}」，请稍候或先取消。` },
     };
   }
 
   const item = wallpaperMap.get(String(id || ''));
-  if (!item || item.kind !== 'scene' || !item.projectJsonPath) {
+  if (!item || item.kind !== 'scene' || !item.projectJsonPath || isBlockedByContentFilter(item, config.hideAdult)) {
     return {
       status: 404,
       payload: { ok: false, error: '未找到对应的场景壁纸。' },
@@ -1177,6 +1178,16 @@ async function cancelSceneRecord() {
     job.message = '未能取消录制，请重试。';
     throw err;
   }
+  if (child.exitCode === null && child.signalCode === null) {
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 1500);
+      child.once('close', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+  job.active = false;
   return { ok: true, cancelled: true };
 }
 
@@ -1333,7 +1344,7 @@ const server = http.createServer(async (req, res) => {
       const id = decodeURIComponent(tvMatch[1]);
       const file = decodeURIComponent(tvMatch[2]);
       const item = wallpaperMap.get(id);
-      if (!item || item.kind !== 'timevar') {
+      if (!item || item.kind !== 'timevar' || isBlockedByContentFilter(item, config.hideAdult)) {
         res.writeHead(404);
         res.end('Timevar bundle not found');
         return;
@@ -1357,7 +1368,7 @@ const server = http.createServer(async (req, res) => {
       }
       const id = decodeURIComponent(mediaMatch[1]);
       const item = wallpaperMap.get(id);
-      if (!item || (item.kind !== 'video' && item.kind !== 'image')) {
+      if (!item || (item.kind !== 'video' && item.kind !== 'image') || isBlockedByContentFilter(item, config.hideAdult)) {
         res.writeHead(404);
         res.end('Media not found');
         return;
@@ -1375,7 +1386,7 @@ const server = http.createServer(async (req, res) => {
       }
       const id = decodeURIComponent(thumbMatch[1]);
       const item = wallpaperMap.get(id);
-      if (!item || !item.previewPath) {
+      if (!item || !item.previewPath || isBlockedByContentFilter(item, config.hideAdult)) {
         res.writeHead(404);
         res.end('Thumbnail not found');
         return;
@@ -1389,7 +1400,7 @@ const server = http.createServer(async (req, res) => {
       const id = decodeURIComponent(webMatch[1]);
       const rel = decodeURIComponent(webMatch[2] || '');
       const item = wallpaperMap.get(id);
-      if (!item || item.kind !== 'web') {
+      if (!item || item.kind !== 'web' || isBlockedByContentFilter(item, config.hideAdult)) {
         res.writeHead(404);
         res.end('Web wallpaper not found');
         return;
@@ -1504,5 +1515,6 @@ server.on('error', async (err) => {
 await trimLogIfOversized(LOG_PATH);
 server.listen(config.serverPort, '127.0.0.1', () => {
   cleanupOrphanTempFiles().catch(err => logError(err.message));
+  scanWallpapers(false).catch(err => logError(`Initial wallpaper scan failed: ${err.message}`));
   startLoops();
 });

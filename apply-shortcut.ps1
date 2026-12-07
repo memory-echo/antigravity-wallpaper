@@ -77,7 +77,11 @@ if ($Dedicated -and [string]::IsNullOrWhiteSpace($ShortcutPath)) {
 
 $configuredExe = ''
 if (Test-Path -LiteralPath $configPath) {
-  $configuredExe = (Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json).antigravityExe
+  try {
+    $configuredExe = [string](Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json).antigravityExe
+  } catch {
+    if (-not $Gui) { Write-Warning "读取 config.json 失败，已忽略其中的 antigravityExe 配置：$($_.Exception.Message)" }
+  }
 }
 if ($AntigravityExe -and ([IO.Path]::GetFileName($AntigravityExe) -ne 'Antigravity.exe' -or -not [IO.File]::Exists($AntigravityExe))) {
   throw "指定的 Antigravity.exe 不存在或文件名不符：$AntigravityExe"
@@ -181,7 +185,7 @@ function Set-WallpaperShortcut {
   param([string]$Path, [string]$Name, [string]$LegacyBackup, $FallbackProfile)
   $Path = [IO.Path]::GetFullPath($Path)
   if ([IO.Path]::GetExtension($Path) -ne '.lnk') { throw "请选择 .lnk 快捷方式：$Path" }
-  $key = $manifest.Keys | Where-Object { $manifest[$_].lnk -eq $Path } | Select-Object -First 1
+  $key = $manifest.Keys | Where-Object { [IO.Path]::GetFullPath([string]$manifest[$_].lnk) -ieq $Path } | Select-Object -First 1
   $prior = if ($key) { $manifest[$key] }
   if (-not $key) { $key = [Guid]::NewGuid().ToString('N') }
   $exists = [IO.File]::Exists($Path)
@@ -195,7 +199,7 @@ function Set-WallpaperShortcut {
   if ($bak) {
     $backupPath = Join-Path $backupDir $bak
     if (-not [IO.File]::Exists($backupPath)) { throw "缺少原始快捷方式备份：$backupPath" }
-    if ($alreadyBound -or -not $exists -or -not $prior.exe) {
+    if ($alreadyBound -or -not $exists -or -not $prior -or -not $prior.exe) {
       $backupDetails = Get-ShortcutDetails $wshell $backupPath
       if (Test-WallpaperShortcut $backupDetails $vbsPath) { $bak = '' }
       if ($alreadyBound -or -not $exists) { $original = $backupDetails }
@@ -205,9 +209,9 @@ function Set-WallpaperShortcut {
   $direct = $original -and $original.exe -and [IO.Path]::GetFileName($original.exe) -eq 'Antigravity.exe'
   if (-not $direct -and $FallbackProfile -and -not $prior) { $original = $FallbackProfile; $direct = $true }
   $preferred = @($AntigravityExe)
-  if ($alreadyBound -and $prior.exe) { $preferred += $prior.exe }
+  if ($alreadyBound -and $prior -and $prior.exe) { $preferred += $prior.exe }
   if ($direct) { $preferred += $original.exe }
-  if ($prior) { $preferred += $prior.exe }
+  if ($prior -and $prior.exe) { $preferred += $prior.exe }
   $preferred += $configuredExe
   $exe = Resolve-AntigravityExe $preferred
   if (-not $exe -and $Gui) {
@@ -217,9 +221,11 @@ function Set-WallpaperShortcut {
   if (-not $exe) { throw '未找到 Antigravity.exe。请用 -AntigravityExe 指定完整路径后重试。' }
   $arguments = if ($direct) { [string]$original.arguments } elseif ($prior) { [string]$prior.arguments }
   $workingDir = if ($direct) { [string]$original.workingDirectory } elseif ($prior) { [string]$prior.workingDirectory }
+  $createdBakNow = $false
   if (-not $bak -and $exists -and -not $alreadyBound) {
     $bak = "$key.$([Guid]::NewGuid().ToString('N')).lnk.bak"
     [IO.File]::Copy($Path, (Join-Path $backupDir $bak))
+    $createdBakNow = $true
   }
   # Journal the original state before changing the link. A failed save is safe to retry or restore.
   $manifest[$key] = [ordered]@{
@@ -228,26 +234,49 @@ function Set-WallpaperShortcut {
   }
   Write-ShortcutManifest $manifestPath $manifest
   [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path)) | Out-Null
-  $shortcut = $wshell.CreateShortcut($Path)
-  $shortcut.TargetPath = $wscriptExe
-  $shortcut.Arguments = ('"{0}" {1}' -f $vbsPath, $key)
-  $shortcut.WorkingDirectory = $root
-  $shortcut.IconLocation = "$exe,0"
-  $shortcut.Save()
+  try {
+    $shortcut = $wshell.CreateShortcut($Path)
+    $shortcut.TargetPath = $wscriptExe
+    $shortcut.Arguments = ('"{0}" {1}' -f $vbsPath, $key)
+    $shortcut.WorkingDirectory = $root
+    $shortcut.IconLocation = "$exe,0"
+    $shortcut.Save()
+  } catch {
+    $script:lastFailedProfile = $manifest[$key]
+    if (-not $prior) {
+      # Only roll back if the target shortcut was never created or still matches our fresh backup.
+      $unchanged = (-not [IO.File]::Exists($Path)) -or (
+        $createdBakNow -and [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals(
+          [IO.File]::ReadAllBytes($Path), [IO.File]::ReadAllBytes((Join-Path $backupDir $bak)))
+      )
+      if ($unchanged) {
+        $manifest.Remove($key)
+        try { Write-ShortcutManifest $manifestPath $manifest } catch {}
+        if ($createdBakNow) {
+          Remove-Item -LiteralPath (Join-Path $backupDir $bak) -Force -ErrorAction SilentlyContinue
+        }
+      }
+    }
+    throw
+  }
   return $Path
 }
 
 $wshell = New-Object -ComObject WScript.Shell
 $summaryLines = New-Object System.Collections.Generic.List[string]
 $failures = New-Object System.Collections.Generic.List[string]
+$firstBound = ''
+$lastFailedProfile = $null
 $lock = $null
 try {
   $lock = Open-ShortcutLock $backupDir
   $manifest = Read-ShortcutManifest $manifestPath
   foreach ($t in $targets) {
+    $lastFailedProfile = $null
     try {
       if (-not $t.CreateIfMissing -and -not [IO.File]::Exists($t.Lnk)) { throw '未找到快捷方式。' }
       $bound = Set-WallpaperShortcut $t.Lnk $t.Name $t.Bak
+      if (-not $firstBound) { $firstBound = $bound }
       $summaryLines.Add("已绑定$($t.Name)：$bound")
     } catch {
       $reason = $_.Exception.Message
@@ -257,8 +286,9 @@ try {
       if ($cause -and $t.Key -eq 'desktop' -and $publicDesktop -and $t.Lnk.StartsWith($publicDesktop + '\', [StringComparison]::OrdinalIgnoreCase)) {
         try {
           $fallback = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Antigravity (Wallpaper).lnk'
-          $profile = $manifest.Values | Where-Object { $_.lnk -eq $t.Lnk } | Select-Object -First 1
+          $profile = if ($lastFailedProfile) { $lastFailedProfile } else { $manifest.Values | Where-Object { [IO.Path]::GetFullPath([string]$_.lnk) -ieq [IO.Path]::GetFullPath($t.Lnk) } | Select-Object -First 1 }
           $bound = Set-WallpaperShortcut $fallback '桌面独立壁纸快捷方式' '' $profile
+          if (-not $firstBound) { $firstBound = $bound }
           $summaryLines.Add("公共桌面只读，已绑定个人桌面图标：$bound")
           continue
         } catch { $reason += " / $($_.Exception.Message)" }
@@ -272,9 +302,10 @@ try {
   if ($lock) { $lock.Dispose() }
 }
 
+$hasGuiDialog = $Gui -and [bool](Get-Command Show-AgyDialog -ErrorAction SilentlyContinue)
 if ($failures.Count -gt 0) {
   $msg = (@($summaryLines.ToArray()) + @($failures.ToArray())) -join [Environment]::NewLine
-  if ($Gui) {
+  if ($hasGuiDialog) {
     [void](Show-AgyDialog -Title '部分或全部快捷方式未能绑定' -Message $msg -Hint '可重试，或使用 -Dedicated 绑定个人桌面的独立图标。' -PrimaryText '知道了')
   } else {
     $summaryLines | Write-Output
@@ -282,9 +313,9 @@ if ($failures.Count -gt 0) {
   }
   exit 1
 }
-if ($Gui) {
+if ($hasGuiDialog) {
   $choice = Show-AgyDialog -Badge '绑定完成' -Title '快捷方式已准备就绪' -Message ($summaryLines -join [Environment]::NewLine) -Hint '关闭 Antigravity 后，通过上面列出的图标打开即可。' -PrimaryText '立即启动 Antigravity' -SecondaryText '完成'
-  if ($choice -eq 'primary') { Start-Process -FilePath $bound }
+  if ($choice -eq 'primary' -and $firstBound) { Start-Process -FilePath $firstBound }
 } else {
   $summaryLines | Write-Output
 }

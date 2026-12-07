@@ -192,3 +192,74 @@ test('a user can cancel a restart while the editor is still waiting to save', wi
   assert.equal(await readFile(path.join(f.root, 'close-requested'), 'utf8'), 'yes');
   assert.equal(await readFile(path.join(f.root, 'cancelled'), 'utf8'), 'yes');
 });
+
+test('apply-shortcut tolerates malformed config.json and rolls back journal & backup on read-only shortcut failure', windows, async t => {
+  const f = await setup(t);
+  await writeFile(path.join(f.root, 'config.json'), '{ invalid json');
+  const writable = 'Writable.lnk';
+  await f.original(writable);
+  await f.bind(writable);
+  assert.equal(Object.keys(await f.manifest()).length, 1);
+
+  const readonlyName = 'ReadOnly.lnk';
+  const readonlyPath = path.join(f.root, readonlyName);
+  await f.original(readonlyName);
+  const originalBytes = await readFile(readonlyPath);
+  const result = await f.run([
+    "$item = Get-Item -LiteralPath (Join-Path $env:AGY_FIXTURE 'ReadOnly.lnk')",
+    "$item.IsReadOnly = $true",
+    "try { & (Join-Path $env:AGY_FIXTURE 'apply-shortcut.ps1') -ShortcutPath $item.FullName; $code = $LASTEXITCODE } finally { $item.IsReadOnly = $false }",
+    "Write-Output ('BIND_EXIT=' + $code)",
+  ].join('\n'));
+  assert.match(result.stdout, /BIND_EXIT=1/);
+  assert.deepEqual(await readFile(readonlyPath), originalBytes);
+  const entries = Object.values(await f.manifest());
+  assert.deepEqual(entries.map(e => path.basename(e.lnk)), [writable]);
+  await f.restore();
+  assert.deepEqual(await f.manifest(), {});
+});
+
+test('launch.ps1 notifies the user when shortcuts.json is corrupted instead of crashing silently', windows, async t => {
+  const f = await setup(t);
+  await mkdir(path.join(f.root, 'backup'), { recursive: true });
+  await writeFile(path.join(f.root, 'backup', 'shortcuts.json'), '{ broken manifest');
+  const result = await f.run([
+    "function Show-AgyDialog { param($Title,$Message,$Badge,$Hint,$PrimaryText,$SecondaryText)",
+    "  [IO.File]::WriteAllText((Join-Path $env:AGY_FIXTURE 'notice-title'), $Title); return 'primary'",
+    "}",
+    "& (Join-Path $env:AGY_FIXTURE 'launch.ps1') -ShortcutKey 'desktop'",
+    "Write-Output ('LAUNCH_EXIT=' + $LASTEXITCODE)",
+  ].join('\n'));
+  assert.match(result.stdout, /LAUNCH_EXIT=1/);
+  assert.equal(await readFile(path.join(f.root, 'notice-title'), 'utf8'), '快捷方式绑定清单无法读取');
+});
+
+test('launch.ps1 stops a newly spawned helper if the user cancels restart while waiting to save', windows, async t => {
+  const f = await setup(t);
+  await writeFile(path.join(f.root, 'config.json'), JSON.stringify({ antigravityExe: f.exe }));
+  await f.run([
+    "$script:helperStarted = $false",
+    "$editor = [pscustomobject]@{MainWindowHandle=1}",
+    "$editor | Add-Member -MemberType ScriptMethod -Name CloseMainWindow -Value { return $true }",
+    "function Get-Process { param($Name,$ErrorAction) return $editor }",
+    "function Stop-Process { param($Id,$ErrorAction)",
+    "  [IO.File]::WriteAllText((Join-Path $env:AGY_FIXTURE 'stopped-helper-pid'), [string]$Id)",
+    "}",
+    "function Start-Process { param($FilePath,$ArgumentList,$WorkingDirectory,$WindowStyle,[switch]$PassThru)",
+    "  if ([IO.Path]::GetFileName($FilePath) -ne 'node.exe') { throw 'Unexpected process launch' }",
+    "  $script:helperStarted = $true",
+    "  return [pscustomobject]@{ Id = 424242; HasExited = $false }",
+    "}",
+    "function Invoke-WebRequest { param($Uri,[switch]$UseBasicParsing,$TimeoutSec)",
+    "  if ($Uri -like '*/api/health' -and $script:helperStarted) { return @{ Content='{\"ok\":true,\"pid\":424242,\"app\":\"antigravity-wallpaper\"}' } }",
+    "  throw 'Fixture endpoint is offline'",
+    "}",
+    "function Show-AgyDialog { param($Title,$Message,$Badge,$Hint,$PrimaryText,$SecondaryText)",
+    "  if ($Title -eq '检测到原版 Antigravity 正在运行') { return 'primary' }",
+    "  if ($Title -eq '正在等待编辑器退出') { return 'secondary' }",
+    "  throw $Title",
+    "}",
+    "& (Join-Path $env:AGY_FIXTURE 'launch.ps1')",
+  ].join('\n'));
+  assert.equal(await readFile(path.join(f.root, 'stopped-helper-pid'), 'utf8'), '424242');
+});

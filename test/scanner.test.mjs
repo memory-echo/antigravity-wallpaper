@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildWallpaperListing, saveSceneRating, scanWallpapersFromDisk } from '../lib/wallpaper-scanner.mjs';
+import { buildWallpaperListing, isBlockedByContentFilter, saveSceneRating, scanWallpapersFromDisk } from '../lib/wallpaper-scanner.mjs';
 
 async function writeFileEnsured(filePath, content) {
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
@@ -186,4 +186,12 @@ test('converted Scenes inherit ratings in Custom Only and keep them when their s
   await saveSceneRating(customDir, '1002', { isAdult: false, rating: 'everyone' });
   const final = await scanWallpapersFromDisk(args);
   assert.equal(buildWallpaperListing(final.items, { hideAdult: true, hiddenIds }, final.scanInfo).items.length, 3);
+});
+
+test('isBlockedByContentFilter enforces adult and unverified blocking only when hideAdult is enabled', () => {
+  assert.equal(isBlockedByContentFilter({ isAdult: true, rating: 'mature' }, true), true);
+  assert.equal(isBlockedByContentFilter({ isAdult: false, rating: 'unverified' }, true), true);
+  assert.equal(isBlockedByContentFilter({ isAdult: false, rating: 'everyone' }, true), false);
+  assert.equal(isBlockedByContentFilter({ isAdult: true, rating: 'mature' }, false), false);
+  assert.equal(isBlockedByContentFilter({ isAdult: false, rating: 'unverified' }, false), false);
 });

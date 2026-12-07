@@ -101,9 +101,10 @@ try {
   if ($lock) { $lock.Dispose() }
 }
 
+$hasGuiDialog = $Gui -and [bool](Get-Command Show-AgyDialog -ErrorAction SilentlyContinue)
 if ($failures.Count -gt 0) {
   $msg = (@($logs.ToArray()) + @($failures.ToArray())) -join [Environment]::NewLine
-  if ($Gui) {
+  if ($hasGuiDialog) {
     [void](Show-AgyDialog -Title '仍有快捷方式待还原' -Message $msg -Hint '请保留项目和备份目录。解除占用或恢复写权限后，再运行还原程序。' -PrimaryText '知道了')
   } else {
     $logs | Write-Output
@@ -112,7 +113,7 @@ if ($failures.Count -gt 0) {
   exit 1
 }
 if ($logs.Count -eq 0) { $logs.Add('没有需要还原的快捷方式。') }
-if ($Gui) {
+if ($hasGuiDialog) {
   [void](Show-AgyDialog -Badge '一键还原完成' -Title '快捷方式还原完成' -Message ($logs -join [Environment]::NewLine) -Hint '删除项目目录前，请先备份要保留的壁纸、开机视频与配置。' -PrimaryText '好的')
 } else {
   $logs | Write-Output
