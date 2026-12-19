@@ -55,6 +55,8 @@ const CUSTOM_THUMBS_DIR = path.join(CUSTOM_DIR, '.thumbs');
 const SPLASH_DIR = path.join(__dirname, 'splash');
 const SPLASH_PS1 = path.join(__dirname, 'splash.ps1');
 const RECORD_SCENE_PS1 = path.join(__dirname, 'record-scene.ps1');
+const APPLY_SHORTCUT_PS1 = path.join(__dirname, 'apply-shortcut.ps1');
+const SHORTCUT_MANIFEST_PATH = path.join(__dirname, 'backup', 'shortcuts.json');
 const LOG_PATH = path.join(__dirname, 'server.log');
 const MAX_LOG_BYTES = 512 * 1024;
 let logWriteCount = 0;
@@ -1460,9 +1462,71 @@ function checkAntigravityRunning() {
 
 let cdpTimer = null;
 let watchdogTimer = null;
+let shortcutRepairTimer = null;
+let shortcutRepairInFlight = false;
+const shortcutMtimes = new Map();
 const startedAt = Date.now();
 let sawAntigravity = false;
 let missingStreak = 0;
+
+async function snapshotShortcutMtimes() {
+  try {
+    const manifest = await readJsonBomSafe(SHORTCUT_MANIFEST_PATH);
+    if (!manifest || typeof manifest !== 'object') {
+      shortcutMtimes.clear();
+      return { hasEntries: false, changed: false };
+    }
+    const entries = Object.values(manifest).filter((e) => e && typeof e.lnk === 'string' && e.lnk);
+    if (entries.length === 0) {
+      shortcutMtimes.clear();
+      return { hasEntries: false, changed: false };
+    }
+    const currentPaths = new Set();
+    let changed = false;
+    for (const entry of entries) {
+      const lnk = entry.lnk;
+      currentPaths.add(lnk);
+      const st = await fsp.stat(lnk).catch(() => null);
+      const mtime = st ? st.mtimeMs : -1;
+      if (shortcutMtimes.has(lnk) && shortcutMtimes.get(lnk) !== mtime && mtime > 0) {
+        changed = true;
+      }
+      shortcutMtimes.set(lnk, mtime);
+    }
+    for (const oldPath of [...shortcutMtimes.keys()]) {
+      if (!currentPaths.has(oldPath)) shortcutMtimes.delete(oldPath);
+    }
+    return { hasEntries: true, changed };
+  } catch {
+    return { hasEntries: false, changed: false };
+  }
+}
+
+async function checkAndRepairShortcuts({ force = false, detached = false } = {}) {
+  if (process.platform !== 'win32' || shortcutRepairInFlight) return;
+  const { hasEntries, changed } = await snapshotShortcutMtimes();
+  if (!hasEntries || (!force && !changed)) return;
+  if (!(await fileExists(APPLY_SHORTCUT_PS1))) return;
+
+  const psArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', APPLY_SHORTCUT_PS1, '-Repair'];
+  if (detached) {
+    try {
+      const child = spawn('powershell.exe', psArgs, { windowsHide: true, detached: true, stdio: 'ignore' });
+      child.unref();
+    } catch {}
+    return;
+  }
+
+  shortcutRepairInFlight = true;
+  try {
+    await new Promise((resolve) => {
+      execFile('powershell.exe', psArgs, { windowsHide: true, timeout: 15000 }, () => resolve());
+    });
+    await snapshotShortcutMtimes();
+  } finally {
+    shortcutRepairInFlight = false;
+  }
+}
 
 function startLoops() {
   const tickCdp = async () => {
@@ -1472,6 +1536,16 @@ function startLoops() {
     cdpTimer = setTimeout(tickCdp, interval);
   };
   tickCdp();
+
+  if (process.platform === 'win32') {
+    setTimeout(() => {
+      checkAndRepairShortcuts({ force: true }).catch(() => {});
+    }, 4000).unref();
+    shortcutRepairTimer = setInterval(() => {
+      checkAndRepairShortcuts({ force: false }).catch(() => {});
+    }, 15000);
+    shortcutRepairTimer.unref();
+  }
 
   if (!noWatchdog) {
     watchdogTimer = setInterval(async () => {
@@ -1497,6 +1571,8 @@ function startLoops() {
 function shutdown() {
   if (cdpTimer) clearTimeout(cdpTimer);
   if (watchdogTimer) clearInterval(watchdogTimer);
+  if (shortcutRepairTimer) clearInterval(shortcutRepairTimer);
+  checkAndRepairShortcuts({ force: false, detached: true }).catch(() => {});
   if (sceneJob && sceneJob.active) {
     cancelSceneRecord().catch(() => {});
   }

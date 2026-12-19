@@ -263,3 +263,76 @@ test('launch.ps1 stops a newly spawned helper if the user cancels restart while 
   ].join('\n'));
   assert.equal(await readFile(path.join(f.root, 'stopped-helper-pid'), 'utf8'), '424242');
 });
+
+test('apply-shortcut -Repair self-heals shortcuts overwritten by Antigravity updates and ignores non-Antigravity replacements', windows, async t => {
+  const f = await setup(t);
+  const startLnk = 'StartMenu.lnk';
+  const otherLnk = 'Other.lnk';
+  await f.original(startLnk);
+  await f.original(otherLnk);
+  const startOrigBytes = await readFile(path.join(f.root, startLnk));
+  await f.bind(startLnk);
+  await f.bind(otherLnk);
+
+  // Simulate Antigravity auto-update overwriting StartMenu.lnk back to Antigravity.exe
+  await f.original(startLnk);
+  // Simulate user replacing Other.lnk with an unrelated app (notepad.exe)
+  await f.run([
+    "$ws = New-Object -ComObject WScript.Shell",
+    "$link = $ws.CreateShortcut((Join-Path $env:AGY_FIXTURE 'Other.lnk'))",
+    "$link.TargetPath = (Join-Path $env:WINDIR 'System32\\notepad.exe')",
+    "$link.Arguments = ''",
+    "$link.Save()",
+  ].join('\n'));
+
+  const repairRes = await f.run([
+    "& (Join-Path $env:AGY_FIXTURE 'apply-shortcut.ps1') -Repair",
+  ].join('\n'));
+  assert.match(repairRes.stdout, /StartMenu\.lnk/);
+
+  const inspect = await f.run([
+    "$ws = New-Object -ComObject WScript.Shell",
+    "$s = $ws.CreateShortcut((Join-Path $env:AGY_FIXTURE 'StartMenu.lnk'))",
+    "$o = $ws.CreateShortcut((Join-Path $env:AGY_FIXTURE 'Other.lnk'))",
+    "@{ startTarget = [IO.Path]::GetFileName($s.TargetPath); startArgs = $s.Arguments; otherTarget = [IO.Path]::GetFileName($o.TargetPath) } | ConvertTo-Json -Compress",
+  ].join('\n'));
+  const details = JSON.parse(inspect.stdout.trim());
+  assert.equal(details.startTarget.toLowerCase(), 'wscript.exe');
+  assert.match(details.startArgs, /launch\.vbs/);
+  assert.equal(details.otherTarget.toLowerCase(), 'notepad.exe');
+
+  // Restore still cleanly recovers original StartMenu.lnk bytes, and subsequent -Repair is a no-op
+  await f.restore();
+  assert.deepEqual(await readFile(path.join(f.root, startLnk)), startOrigBytes);
+  assert.deepEqual(await f.manifest(), {});
+  const afterRestore = await f.run("& (Join-Path $env:AGY_FIXTURE 'apply-shortcut.ps1') -Repair");
+  assert.equal(afterRestore.stdout.trim(), '');
+});
+
+test('apply-shortcut adopts a previously bound shortcut after the user moves it into a subfolder', windows, async t => {
+  const f = await setup(t);
+  const oldName = 'Desktop.lnk';
+  await f.original(oldName);
+  const origBytes = await readFile(path.join(f.root, oldName));
+  await f.bind(oldName);
+  const [[origKey, origEntry]] = Object.entries(await f.manifest());
+
+  const movedDir = path.join(f.root, 'Tools', 'Google');
+  const movedPath = path.join(movedDir, 'Antigravity.lnk');
+  await mkdir(movedDir, { recursive: true });
+  await f.run([
+    "Move-Item -LiteralPath (Join-Path $env:AGY_FIXTURE 'Desktop.lnk') -Destination $env:AGY_MOVED",
+  ].join('\n'), { AGY_MOVED: movedPath });
+
+  await f.run([
+    "& (Join-Path $env:AGY_FIXTURE 'apply-shortcut.ps1') -ShortcutPath $env:AGY_MOVED",
+  ].join('\n'), { AGY_MOVED: movedPath });
+
+  const updated = await f.manifest();
+  assert.deepEqual(Object.keys(updated), [origKey]);
+  assert.equal(updated[origKey].lnk, movedPath);
+  assert.equal(updated[origKey].bak, origEntry.bak);
+
+  await f.restore();
+  assert.deepEqual(await readFile(movedPath), origBytes);
+});

@@ -68,6 +68,85 @@ function Test-WallpaperShortcut {
   return ($Details.arguments -match $pattern)
 }
 
+function Get-WallpaperShortcutKey {
+  param($Details, [string]$Launcher)
+  if (-not (Test-WallpaperShortcut $Details $Launcher)) { return $null }
+  $pattern = '^"?' + [regex]::Escape($Launcher) + '"?\s+([A-Za-z0-9_-]{1,80})(?:\s|$)'
+  if ($Details.arguments -match $pattern) { return $Matches[1] }
+  return $null
+}
+
+function Repair-WallpaperShortcuts {
+  param(
+    [string]$RootDir,
+    [string]$BackupDir,
+    [string]$ManifestPath,
+    [string]$LauncherVbs,
+    [string]$WscriptExe,
+    [string]$ConfiguredExe = ''
+  )
+  $repaired = New-Object System.Collections.Generic.List[string]
+  if (-not [IO.File]::Exists($ManifestPath) -or -not [IO.File]::Exists($LauncherVbs)) {
+    return $repaired
+  }
+  $lock = $null
+  try {
+    $lock = Open-ShortcutLock $BackupDir
+    $manifest = Read-ShortcutManifest $ManifestPath
+    if ($manifest.Count -eq 0) { return $repaired }
+    $wshell = New-Object -ComObject WScript.Shell
+    $dirty = $false
+    foreach ($key in @($manifest.Keys)) {
+      $entry = $manifest[$key]
+      $lnkPath = [string]$entry.lnk
+      if (-not $lnkPath -or -not [IO.File]::Exists($lnkPath)) { continue }
+      try {
+        $current = Get-ShortcutDetails $wshell $lnkPath
+        if (Test-WallpaperShortcut $current $LauncherVbs) { continue }
+        # Only self-heal shortcuts that were reset directly back to Antigravity.exe (e.g. by an Antigravity auto-update).
+        if (-not $current -or -not $current.exe -or [IO.Path]::GetFileName($current.exe) -ine 'Antigravity.exe') { continue }
+        $exe = Resolve-AntigravityExe @($current.exe, $entry.exe, $ConfiguredExe)
+        if (-not $exe) { continue }
+        $bak = if ($entry.bak) { [string]$entry.bak } else { '' }
+        if ($bak -and -not [IO.File]::Exists((Join-Path $BackupDir $bak))) {
+          # Refresh missing backup from the newly reset genuine Antigravity.exe shortcut
+          [IO.File]::Copy($lnkPath, (Join-Path $BackupDir $bak))
+        } elseif (-not $bak -and $entry.created -ne $true) {
+          $bak = "$key.$([Guid]::NewGuid().ToString('N')).lnk.bak"
+          [IO.File]::Copy($lnkPath, (Join-Path $BackupDir $bak))
+        }
+        $arguments = if ($current.arguments) { [string]$current.arguments } elseif ($entry.arguments) { [string]$entry.arguments } else { '' }
+        $workingDir = if ($current.workingDirectory) { [string]$current.workingDirectory } elseif ($entry.workingDirectory) { [string]$entry.workingDirectory } else { '' }
+        $sc = $wshell.CreateShortcut($lnkPath)
+        $sc.TargetPath = $WscriptExe
+        $sc.Arguments = ('"{0}" {1}' -f $LauncherVbs, $key)
+        $sc.WorkingDirectory = $RootDir
+        $sc.IconLocation = "$exe,0"
+        $sc.Save()
+        $manifest[$key] = [ordered]@{
+          name = if ($entry.name) { [string]$entry.name } else { $key }
+          lnk = [IO.Path]::GetFullPath($lnkPath)
+          bak = $bak
+          created = (-not $bak)
+          exe = $exe
+          arguments = $arguments
+          workingDirectory = $workingDir
+        }
+        $dirty = $true
+        $repaired.Add($lnkPath)
+      } catch {
+        # Best-effort per shortcut; never block launching or break other entries
+      }
+    }
+    if ($dirty) { Write-ShortcutManifest $ManifestPath $manifest }
+  } catch {
+    # Ignore lock contention or unreadable manifest during background repair
+  } finally {
+    if ($lock) { $lock.Dispose() }
+  }
+  return $repaired
+}
+
 function Resolve-AntigravityExe {
   param([string[]]$PreferredPaths)
   $candidates = @($PreferredPaths) + @(

@@ -250,4 +250,12 @@ if ($needsRestart) {
 if ((-not $isAgRunning) -and $splashEnabled -and [IO.File]::Exists($splashScript)) {
   Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File "{0}"' -f $splashScript) -WindowStyle Hidden
 }
+# Self-heal any previously bound shortcut (e.g. Start Menu) that an Antigravity auto-update reset back to Antigravity.exe.
+try {
+  $backupDir = Join-Path $root 'backup'
+  $manifestPath = Join-Path $backupDir 'shortcuts.json'
+  $vbsPath = Join-Path $root 'launch.vbs'
+  $wscriptExe = Join-Path $env:WINDIR 'System32\wscript.exe'
+  [void](Repair-WallpaperShortcuts -RootDir $root -BackupDir $backupDir -ManifestPath $manifestPath -LauncherVbs $vbsPath -WscriptExe $wscriptExe -ConfiguredExe $configuredAgExe)
+} catch {}
 Start-Editor -Wallpaper

@@ -2,6 +2,7 @@
   [switch]$IncludeStartMenu,
   [switch]$Dedicated,
   [switch]$Gui,
+  [switch]$Repair,
   [string]$ShortcutPath = '',
   [string]$AntigravityExe = ''
 )
@@ -33,13 +34,20 @@ function Find-DesktopShortcut {
     if (Test-Path -LiteralPath $direct) { return $direct }
   }
 
-  # Also check one-level subfolders on Desktop (e.g. Desktop\Tools\Antigravity.lnk)
+  # Also check up to two levels of subfolders on Desktop (e.g. Desktop\Tools\Google\Antigravity.lnk)
   foreach ($desktop in $desktopDirs) {
-    $nested = Get-ChildItem -LiteralPath $desktop -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-      $candidate = Join-Path $_.FullName 'Antigravity.lnk'
-      if (Test-Path -LiteralPath $candidate) { $candidate }
-    } | Select-Object -First 1
-    if ($nested) { return $nested }
+    $level1 = @(Get-ChildItem -LiteralPath $desktop -Directory -ErrorAction SilentlyContinue)
+    foreach ($dir1 in $level1) {
+      $candidate = Join-Path $dir1.FullName 'Antigravity.lnk'
+      if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    foreach ($dir1 in $level1) {
+      $level2 = @(Get-ChildItem -LiteralPath $dir1.FullName -Directory -ErrorAction SilentlyContinue)
+      foreach ($dir2 in $level2) {
+        $candidate = Join-Path $dir2.FullName 'Antigravity.lnk'
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+      }
+    }
   }
 
   return $null
@@ -80,8 +88,13 @@ if (Test-Path -LiteralPath $configPath) {
   try {
     $configuredExe = [string](Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json).antigravityExe
   } catch {
-    if (-not $Gui) { Write-Warning "读取 config.json 失败，已忽略其中的 antigravityExe 配置：$($_.Exception.Message)" }
+    if (-not $Gui -and -not $Repair) { Write-Warning "读取 config.json 失败，已忽略其中的 antigravityExe 配置：$($_.Exception.Message)" }
   }
+}
+if ($Repair) {
+  $repaired = Repair-WallpaperShortcuts -RootDir $root -BackupDir $backupDir -ManifestPath $manifestPath -LauncherVbs $vbsPath -WscriptExe $wscriptExe -ConfiguredExe $configuredExe
+  foreach ($item in $repaired) { Write-Output "已自动修复快捷方式：$item" }
+  exit 0
 }
 if ($AntigravityExe -and ([IO.Path]::GetFileName($AntigravityExe) -ne 'Antigravity.exe' -or -not [IO.File]::Exists($AntigravityExe))) {
   throw "指定的 Antigravity.exe 不存在或文件名不符：$AntigravityExe"
@@ -185,12 +198,19 @@ function Set-WallpaperShortcut {
   param([string]$Path, [string]$Name, [string]$LegacyBackup, $FallbackProfile)
   $Path = [IO.Path]::GetFullPath($Path)
   if ([IO.Path]::GetExtension($Path) -ne '.lnk') { throw "请选择 .lnk 快捷方式：$Path" }
-  $key = $manifest.Keys | Where-Object { [IO.Path]::GetFullPath([string]$manifest[$_].lnk) -ieq $Path } | Select-Object -First 1
-  $prior = if ($key) { $manifest[$key] }
-  if (-not $key) { $key = [Guid]::NewGuid().ToString('N') }
   $exists = [IO.File]::Exists($Path)
   $current = if ($exists) { Get-ShortcutDetails $wshell $Path }
   $alreadyBound = Test-WallpaperShortcut $current $vbsPath
+  $key = $manifest.Keys | Where-Object { [IO.Path]::GetFullPath([string]$manifest[$_].lnk) -ieq $Path } | Select-Object -First 1
+  if (-not $key -and $alreadyBound) {
+    # If the user moved a previously bound shortcut into a subfolder, adopt its embedded manifest key
+    $embeddedKey = Get-WallpaperShortcutKey $current $vbsPath
+    if ($embeddedKey -and $manifest.ContainsKey($embeddedKey) -and -not [IO.File]::Exists([string]$manifest[$embeddedKey].lnk)) {
+      $key = $embeddedKey
+    }
+  }
+  $prior = if ($key) { $manifest[$key] }
+  if (-not $key) { $key = [Guid]::NewGuid().ToString('N') }
   $original = $current
   $bak = if ($prior) { [string]$prior.bak } else { '' }
   if (-not $prior -and $alreadyBound -and $LegacyBackup -and [IO.File]::Exists($LegacyBackup)) {
