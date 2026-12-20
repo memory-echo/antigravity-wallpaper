@@ -41,9 +41,9 @@ const __dirname = path.dirname(__filename);
 const APP_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
-    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.2.0';
+    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.2.1';
   } catch {
-    return '1.2.0';
+    return '1.2.1';
   }
 })();
 const updateChecker = createUpdateChecker({ currentVersion: APP_VERSION });

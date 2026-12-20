@@ -2,7 +2,7 @@
   const boot = window.__AGY_WP_BOOTSTRAP__ || {};
   const SERVER_URL = boot.serverUrl || 'http://127.0.0.1:17823';
   const API_TOKEN = boot.apiToken || '';
-  const APP_VERSION = boot.version || '1.2.0';
+  const APP_VERSION = boot.version || '1.2.1';
   const INJECT_VERSION = 13;
 
   function apiHeaders(extra = {}) {
