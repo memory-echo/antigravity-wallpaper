@@ -28,7 +28,11 @@ if ([IO.File]::Exists($configPath)) {
 if ($Enable) {
   $iconExe = Resolve-AntigravityExe @($configuredExe)
   [void](Enable-WallpaperGuard -RootDir $root -BackupDir $backupDir -GuardVbs $guardVbs -GuardPs1 $guardPs1 -WscriptExe $wscriptExe -StartupDir $StartupDir -IconExe $iconExe -StartNow -SkipInitialRunning:$SkipInitialRunning)
-  Start-Sleep -Milliseconds 300
+  $deadline = [DateTime]::UtcNow.AddSeconds(2.5)
+  while ([DateTime]::UtcNow -lt $deadline) {
+    if ((Get-GuardRunningPid -BackupDir $backupDir -GuardPs1 $guardPs1) -gt 0) { break }
+    Start-Sleep -Milliseconds 180
+  }
 } elseif ($Disable) {
   [void](Disable-WallpaperGuard -BackupDir $backupDir -GuardVbs $guardVbs -GuardPs1 $guardPs1 -StartupDir $StartupDir)
 }
