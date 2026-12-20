@@ -33,7 +33,7 @@ if (typeof globalThis.WebSocket !== 'function') {
 }
 
 const API_TOKEN = crypto.randomBytes(24).toString('hex');
-const INJECT_VERSION = 12;
+const INJECT_VERSION = 13;
 const CLIENT_SESSION = crypto.randomUUID();
 
 const __filename = fileURLToPath(import.meta.url);
@@ -56,6 +56,7 @@ const SPLASH_DIR = path.join(__dirname, 'splash');
 const SPLASH_PS1 = path.join(__dirname, 'splash.ps1');
 const RECORD_SCENE_PS1 = path.join(__dirname, 'record-scene.ps1');
 const APPLY_SHORTCUT_PS1 = path.join(__dirname, 'apply-shortcut.ps1');
+const APPLY_GUARD_PS1 = path.join(__dirname, 'apply-guard.ps1');
 const SHORTCUT_MANIFEST_PATH = path.join(__dirname, 'backup', 'shortcuts.json');
 const LOG_PATH = path.join(__dirname, 'server.log');
 const MAX_LOG_BYTES = 512 * 1024;
@@ -543,6 +544,36 @@ async function scanLibrary(workshopDir, workshopScope) {
   wallpaperMap = result.map;
   lastScanInfo = result.scanInfo;
   return buildWallpaperListing(wallpaperList, config, lastScanInfo);
+}
+
+function runGuardAction(action = 'status') {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32' || !fs.existsSync(APPLY_GUARD_PS1)) {
+      return resolve({ ok: false, enabled: false, running: false, error: 'Guard script unavailable' });
+    }
+    const psArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', APPLY_GUARD_PS1];
+    if (action === 'enable') psArgs.push('-Enable', '-SkipInitialRunning');
+    else if (action === 'disable') psArgs.push('-Disable');
+    else psArgs.push('-Status');
+
+    execFile('powershell.exe', psArgs, { windowsHide: true, timeout: 15000 }, (err, stdout, stderr) => {
+      if (err) {
+        return resolve({ ok: false, enabled: false, running: false, error: (stderr || err.message || 'Guard command failed').trim() });
+      }
+      try {
+        const line = String(stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '{}';
+        const parsed = JSON.parse(line);
+        resolve({
+          ok: true,
+          enabled: Boolean(parsed.enabled),
+          running: Boolean(parsed.running),
+          pid: Number(parsed.pid) || 0,
+        });
+      } catch {
+        resolve({ ok: false, enabled: false, running: false, error: 'Invalid guard status output' });
+      }
+    });
+  });
 }
 
 async function scanSplash() {
@@ -1321,6 +1352,24 @@ const server = http.createServer(async (req, res) => {
       const force = reqUrl.searchParams.get('force') === '1';
       const info = await updateChecker.check({ enabled: config.checkUpdates !== false, force });
       return sendJson(res, 200, { ok: true, ...info });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/guard') {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
+      const info = await runGuardAction('status');
+      return sendJson(res, info.ok ? 200 : 500, info);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/guard') {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
+      const body = await readRequestBody(req);
+      const wantEnable = Boolean(body && body.enabled);
+      const info = await runGuardAction(wantEnable ? 'enable' : 'disable');
+      return sendJson(res, info.ok ? 200 : 500, info);
     }
 
     if (req.method === 'POST' && pathname === '/api/splash/preview') {

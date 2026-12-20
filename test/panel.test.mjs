@@ -78,6 +78,14 @@ async function exercisePanel() {
     await wait(50);
     check(window.fixtureOpenedFolder === 'custom', 'first wallpaper opens the custom folder');
 
+    shadow.querySelector('.tab[data-tab="splash"]').click();
+    await wait(60);
+    const guardSwitch = shadow.getElementById('guardEnable');
+    check(guardSwitch?.getAttribute('role') === 'switch' && guardSwitch.getAttribute('aria-checked') === 'false', 'guard switch initial off state');
+    guardSwitch.click();
+    await wait(60);
+    check(shadow.getElementById('guardEnable')?.getAttribute('aria-checked') === 'true' && window.fixtureGuardEnabled === true, 'guard switch enables via /api/guard');
+
     window.__AGY_WP_BOOTSTRAP__ = { ...window.__AGY_WP_BOOTSTRAP__, apiToken: 'fixture-b', session: 'session-b' };
     const script = document.createElement('script');
     script.src = 'client-inject.js';
@@ -112,6 +120,11 @@ test('wallpaper panel uses current settings, stable surfaces and actionable empt
     "    body = {selectedId:'photo', enabled:true, themeMode:'light'};",
     "  }",
     "  if (endpoint.endsWith('/api/update')) body = {ok:true, currentVersion:'1.2.0', latestVersion:'1.3.0', hasUpdate:true, releaseUrl:'https://github.com/memory-echo/antigravity-wallpaper/releases/tag/v1.3.0'};",
+    "  if (endpoint.endsWith('/api/splash')) body = {enabled:false, muted:true, volume:0.6, activeFile:'', files:[]};",
+    "  if (endpoint.endsWith('/api/guard')) {",
+    "    if (init.method === 'POST' && init.body) window.fixtureGuardEnabled = JSON.parse(init.body).enabled;",
+    "    body = {ok:true, enabled:Boolean(window.fixtureGuardEnabled), running:Boolean(window.fixtureGuardEnabled)};",
+    "  }",
     "  if (endpoint.endsWith('/api/wallpapers')) body = {items:window.fixtureItems, hiddenItems:[], counts:{}};",
     "  if (endpoint.endsWith('/api/open-folder')) window.fixtureOpenedFolder = JSON.parse(init.body).target;",
     "  return new Response(JSON.stringify(body));",

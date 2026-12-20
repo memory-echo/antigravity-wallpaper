@@ -14,7 +14,11 @@ if ($Gui -and (Test-Path -LiteralPath $dialogScript)) {
 }
 
 . (Join-Path $root 'lib\windows-shortcuts.ps1')
+$guardHelper = Join-Path $root 'lib\windows-guard.ps1'
+if (Test-Path -LiteralPath $guardHelper) { . $guardHelper }
 $vbsPath = Join-Path $root 'launch.vbs'
+$guardVbs = Join-Path $root 'guard.vbs'
+$guardPs1 = Join-Path $root 'guard.ps1'
 $wshell = New-Object -ComObject WScript.Shell
 $logs = New-Object System.Collections.Generic.List[string]
 $failures = New-Object System.Collections.Generic.List[string]
@@ -94,6 +98,10 @@ try {
         $failures.Add("$($entry.lnk) — $($_.Exception.Message)")
       }
     }
+  }
+  if (Get-Command Disable-WallpaperGuard -ErrorAction SilentlyContinue) {
+    $removedGuard = Disable-WallpaperGuard -BackupDir $backupDir -GuardVbs $guardVbs -GuardPs1 $guardPs1
+    if ($removedGuard) { $logs.Add('已关闭并移除后台壁纸守护自启项') }
   }
 } catch {
   $failures.Add($_.Exception.Message)

@@ -3,7 +3,7 @@
   const SERVER_URL = boot.serverUrl || 'http://127.0.0.1:17823';
   const API_TOKEN = boot.apiToken || '';
   const APP_VERSION = boot.version || '1.2.0';
-  const INJECT_VERSION = 12;
+  const INJECT_VERSION = 13;
 
   function apiHeaders(extra = {}) {
     return API_TOKEN ? { 'X-Agy-Token': API_TOKEN, ...extra } : { ...extra };
@@ -71,6 +71,7 @@
     counts: { total: 0, video: 0, web: 0, custom: 0, scene: 0, hiddenAdult: 0, hiddenByUser: 0, hideAdult: true },
     scanInfo: null,
     splash: { enabled: false, muted: true, activeFile: '', files: [] },
+    guard: { loaded: false, busy: false, enabled: false, running: false, error: '' },
     panelOpen: false,
     activeTab: 'all', // 'all' | 'video' | 'scene' | 'custom' | 'hidden' | 'splash'
     search: '',
@@ -1106,6 +1107,58 @@
       renderSplashTab();
     } catch {
       // ignore
+    }
+  }
+
+  async function loadGuard() {
+    try {
+      const res = await fetch(`${SERVER_URL}/api/guard`, {
+        headers: apiHeaders(),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (disposed) return;
+      state.guard = {
+        loaded: true,
+        busy: false,
+        enabled: Boolean(data.enabled),
+        running: Boolean(data.running),
+        error: '',
+      };
+      renderSplashTab();
+    } catch {
+      // ignore
+    }
+  }
+
+  async function toggleGuard(nextEnabled) {
+    if (state.guard.busy) return;
+    state.guard = { ...state.guard, busy: true, error: '' };
+    renderSplashTab();
+    try {
+      const res = await fetch(`${SERVER_URL}/api/guard`, {
+        method: 'POST',
+        headers: apiHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ enabled: Boolean(nextEnabled) }),
+      });
+      const data = await res.json();
+      if (disposed) return;
+      if (!res.ok || !data.ok) {
+        state.guard = { ...state.guard, busy: false, error: data.error || '切换失败，请重试' };
+      } else {
+        state.guard = {
+          loaded: true,
+          busy: false,
+          enabled: Boolean(data.enabled),
+          running: Boolean(data.running),
+          error: '',
+        };
+      }
+      renderSplashTab();
+    } catch {
+      if (disposed) return;
+      state.guard = { ...state.guard, busy: false, error: '无法连接壁纸服务' };
+      renderSplashTab();
     }
   }
 
@@ -2222,7 +2275,7 @@
             <button class="tab" data-tab="scene">场景</button>
             <button class="tab" data-tab="custom">自定义</button>
             <button class="tab" data-tab="hidden" id="hiddenTabBtn">已隐藏</button>
-            <button class="tab" data-tab="splash">开机</button>
+            <button class="tab" data-tab="splash">启动</button>
           </div>
           <div class="search-row" id="searchRow">
             <input class="search" id="searchInput" type="text" placeholder="搜索壁纸名称..." />
@@ -2463,6 +2516,7 @@
       refs.footerArea.style.display = isSplash ? 'none' : 'flex';
       if (isSplash) {
         loadSplash();
+        loadGuard();
       } else {
         renderGrid();
       }
@@ -2575,7 +2629,10 @@
       syncHostThemeClass();
       positionTriggerAndPanel();
       loadWallpapers(false);
-      if (state.activeTab === 'splash') loadSplash();
+      if (state.activeTab === 'splash') {
+        loadSplash();
+        loadGuard();
+      }
       pollSceneStatus();
       checkAppUpdate();
     }
@@ -3191,6 +3248,28 @@
     const box = document.createElement('div');
     box.className = 'splash-box';
 
+    const g = state.guard || { loaded: false, busy: false, enabled: false, running: false, error: '' };
+    const guardStatusText = g.busy
+      ? '正在切换状态...'
+      : (g.error
+        ? `操作失败：${g.error}`
+        : (!g.loaded
+          ? '正在检测状态...'
+          : (g.enabled ? (g.running ? '已开启 · 后台待命中' : '已开启（下次开机自动生效）') : '未开启')));
+    const guardCard = document.createElement('div');
+    guardCard.className = 'splash-card';
+    guardCard.innerHTML = `
+      <div class="row-between">
+        <span>任意方式启动守护（推荐）</span>
+        <button class="switch ${g.enabled ? 'on' : ''}" id="guardEnable" type="button" role="switch" aria-checked="${g.enabled ? 'true' : 'false'}" ${g.busy ? 'disabled' : ''}></button>
+      </div>
+      <div class="sub-note">
+        当前状态：<strong>${escapeHtml(guardStatusText)}</strong><br/>
+        开启后会随系统轻量待机（免管理员、不改本体）。即使由汉化脚本、自动更新或命令行直接拉起原版 Antigravity，也会弹出提醒让你点一下切回壁纸模式；也可点「本次先不用」，下次正常打开即自动恢复壁纸。
+      </div>
+    `;
+    box.appendChild(guardCard);
+
     const card = document.createElement('div');
     card.className = 'splash-card';
     card.innerHTML = `
@@ -3246,6 +3325,13 @@
     const spVolRow = shadow.getElementById('spVolRow');
     const spVolInput = shadow.getElementById('spVolume');
     const spVolVal = shadow.getElementById('spVolumeVal');
+
+    const guardEnableBtn = shadow.getElementById('guardEnable');
+    if (guardEnableBtn) {
+      guardEnableBtn.addEventListener('click', () => {
+        toggleGuard(!state.guard.enabled);
+      });
+    }
 
     shadow.getElementById('spEnable').addEventListener('click', () => {
       savePatch({ splashEnabled: !state.config.splashEnabled }, true).then(loadSplash);

@@ -1,4 +1,7 @@
-﻿param([ValidatePattern('^[a-zA-Z0-9_-]{1,80}$')][string]$ShortcutKey)
+﻿param(
+  [ValidatePattern('^[a-zA-Z0-9_-]{1,80}$')][string]$ShortcutKey,
+  [switch]$SkipRestartPrompt
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -194,7 +197,7 @@ if ($serviceState -ne 'ready') {
 
 $isAgRunning = [bool](Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)
 $needsRestart = $isAgRunning -and $cdpState -ne 'antigravity'
-if ($needsRestart) {
+if ($needsRestart -and (-not $SkipRestartPrompt)) {
   $choice = Show-NiceNotice -Title '检测到原版 Antigravity 正在运行' -Message '请保存工作。启动器会请求正常关闭窗口，等待编辑器退出后再以壁纸模式打开。' -PrimaryText '重启并启用壁纸' -SecondaryText '暂不重启'
   if ($choice -ne 'primary') { exit 0 }
 }

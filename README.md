@@ -190,6 +190,12 @@ Double-click **`restore-shortcut.vbs`** or run `powershell -ExecutionPolicy Bypa
 ### Adding Local Wallpapers
 Open the floating panel → **Custom** tab → click **Folder** (or open `custom-wallpapers/`), drop any video/GIF/image inside, then click **Refresh**.
 
+### Optional Background Guard (Works Regardless of How Antigravity Is Launched)
+Open the floating panel → **Startup** tab → toggle **Background Guard** ON (or run `powershell -ExecutionPolicy Bypass -File .\apply-guard.ps1 -Enable -SkipInitialRunning`).
+- Adds a user-level Windows Startup shortcut (no admin rights, zero changes to `app.asar`).
+- Whenever Antigravity is launched in vanilla mode by an external script, localization patcher, or auto-updater, the guard automatically repairs your shortcuts and shows a lightweight prompt to **Restart in Wallpaper Mode** with one click — or click **Skip this time** to stay in vanilla mode without nagging until the next launch.
+- Turning it off in the panel or running `restore-shortcut.vbs` removes the Startup item and stops the guard cleanly.
+
 ### DIY Parallel Splash Screen (Optional)
 1. Open the floating panel → **Splash** tab.
 2. Toggle **Enable Parallel Splash on Startup** ON (disabled by default).
