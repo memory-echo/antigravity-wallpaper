@@ -232,13 +232,17 @@ if ($needsRestart) {
   foreach ($p in @(Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)) {
     if ($p.MainWindowHandle -ne 0) { try { [void]$p.CloseMainWindow() } catch {} }
   }
-  while (Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+  while ($true) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(3)
     do {
       Start-Sleep -Milliseconds 200
-      $stillRunning = Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue
-    } while ($stillRunning -and [DateTime]::UtcNow -lt $deadline)
-    if ($stillRunning) {
+      $stillRunning = @(Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)
+    } while ($stillRunning.Count -gt 0 -and [DateTime]::UtcNow -lt $deadline)
+    if ($stillRunning.Count -eq 0) { break }
+
+    $visibleWindows = @($stillRunning | Where-Object { $_.MainWindowHandle -ne 0 })
+    if ($visibleWindows.Count -gt 0) {
+      # Visible editor window(s) are still open: never force kill; let the user save or cancel.
       $choice = Show-NiceNotice -Title '正在等待编辑器退出' -Message '请处理编辑器的保存提示，或自行关闭剩余窗口。' -PrimaryText '继续等待' -SecondaryText '取消重启'
       if ($choice -ne 'primary') {
         if ($startedHelper -and (-not $startedHelper.HasExited)) {
@@ -246,6 +250,29 @@ if ($needsRestart) {
         }
         exit 0
       }
+    } else {
+      # All visible windows are closed; remaining processes are tray-resident or background sidecar Antigravity.exe instances.
+      $choice = Show-NiceNotice `
+        -Title 'Antigravity 仍在托盘或后台运行' `
+        -Message '编辑器窗口已关闭，但主程序仍驻留在系统托盘或后台进程中，无法直接以壁纸模式重新启动。' `
+        -Hint '点击「结束后台并重启」会清理托盘与后台残留进程并立即以壁纸模式打开；也可以右键右下角托盘图标选「退出」后重试。' `
+        -PrimaryText '结束后台并重启' `
+        -SecondaryText '取消重启'
+      if ($choice -ne 'primary') {
+        if ($startedHelper -and (-not $startedHelper.HasExited)) {
+          try { Stop-Process -Id $startedHelper.Id -ErrorAction SilentlyContinue } catch {}
+        }
+        exit 0
+      }
+      foreach ($p in @(Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)) {
+        try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}
+      }
+      $killDeadline = [DateTime]::UtcNow.AddSeconds(5)
+      do {
+        Start-Sleep -Milliseconds 200
+        $afterKill = @(Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)
+      } while ($afterKill.Count -gt 0 -and [DateTime]::UtcNow -lt $killDeadline)
+      if ($afterKill.Count -eq 0) { break }
     }
   }
   $isAgRunning = $false

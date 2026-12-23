@@ -63,8 +63,13 @@ function Test-CdpReady {
 try {
   [IO.File]::WriteAllText($pidPath, [string]$PID, (New-Object Text.UTF8Encoding($false)))
 
+  $hasVisibleEditor = {
+    $procs = @(Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)
+    return [bool](@($procs | Where-Object { $_.MainWindowHandle -ne 0 }).Count -gt 0)
+  }
+
   $state = @{
-    wasRunning = [bool]($SkipInitialRunning -and (Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue))
+    wasRunning = [bool]($SkipInitialRunning -and (& $hasVisibleEditor))
     pendingSince = $null
   }
 
@@ -72,7 +77,7 @@ try {
     $cfg = Read-GuardConfig
 
     [void](Invoke-GuardTick -State $state `
-      -IsAntigravityRunning { [bool](Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue) } `
+      -IsAntigravityRunning $hasVisibleEditor `
       -HasWallpaperMode { (Test-AntigravityHasDebugArg -CdpPort $cfg.cdpPort) -or (Test-CdpReady -Port $cfg.cdpPort) } `
       -RepairShortcuts {
         [void](Repair-WallpaperShortcuts -RootDir $root -BackupDir $backupDir -ManifestPath $manifestPath -LauncherVbs $launchVbs -WscriptExe $wscriptExe -ConfiguredExe $cfg.antigravityExe)
