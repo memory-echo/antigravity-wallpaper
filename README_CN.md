@@ -2,7 +2,7 @@
 
 # Antigravity Wallpaper
 
-**专为 Windows 版 Antigravity 打造的零入侵动态壁纸、Wallpaper Engine 场景壁纸与全天候切换、浅色与深色自适应磨砂玻璃主题及可选 DIY 并行开机动画伴侣。**
+**专为 Windows 版 Antigravity 打造的零入侵动态壁纸、Wallpaper Engine 场景壁纸与全天候切换、浅色与深色自适应磨砂玻璃主题、实时上下文与多模型额度状态条及可选 DIY 并行开机动画伴侣。**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows)](#环境要求)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022.0-339933?style=flat-square&logo=node.js)](#环境要求)
@@ -75,7 +75,8 @@
 | **本地自定义壁纸** | 支持 `.mp4`、`.webm`、`.mov`、`.m4v`、`.gif`、`.png`、`.jpg`、`.jpeg`、`.webp`，拖入 `custom-wallpapers/` 即可通过 HTTP Range 流式无缝循环播放。 |
 | **Wallpaper Engine 智能联动** | 跨盘符自动扫描全部 Steam 库（支持新旧 `libraryfolders.vdf`），**默认仅显示当前登录 Steam 账号已订阅的壁纸**（自动过滤其他账号残留、取消订阅孤儿目录与残缺场景，并自动从 WE 配置补回本机常用壁纸），支持面板切换 **当前账号 / 本机已安装 / 仅自定义**、内置 18+ 过滤，以及独立的 **「已隐藏」** 栏支持单张精准恢复。 |
 | **场景壁纸录制与分时段切换** | 支持将 Wallpaper Engine 的交互式 **场景（Scene）壁纸** 一键转为无缝循环 `.mp4`（自动去 HUD、FFmpeg 无缝衔接）；支持含昼夜/时段属性的场景自动提取 **清晨 / 白天 / 黄昏 / 夜晚** 多时段素材并随真实时间自动切换；内置录制中断二次确认与全链路零垃圾自动清理。 |
-| **可选 DIY 并行开机动画** | **默认关闭**，不打扰日常启动。可在面板「开机」页随时开启，自由放入自己制作的 `.mp4 / .wmv / .mov` 视频（不放视频则展示内置极简浅色星芒动画），在 Antigravity 冷启动加载期间并行播放，支持多屏与 Per-Monitor DPI v2 窗口 1:1 对齐。 |
+| **磨砂自适应上下文与额度状态条** | 与输入框等宽纤薄的全圆角（`9999px`）状态条，提供 **磨砂玻璃 / 全透明** 两档外观（兼容官方节日特效不遮挡、自动适配深浅色与壁纸配色、并由浮窗统一进入壁纸面板且默认收纳右下角冗余按钮），支持总开关与自由勾选 **对话上下文余量、Token 数值、缓存命中率、当前模型、Gemini / Claude 官方 5h 与周限额**；内置 `agy` CLI 依赖自动探测、一键安装与浏览器续期授权。 |
+| **可选 DIY 并行开机动画** | **默认关闭**，不打扰日常启动。可在面板「启动」页随时开启，自由放入自己制作的 `.mp4 / .wmv / .mov` 视频（不放视频则展示内置极简浅色星芒动画），在 Antigravity 冷启动加载期间并行播放，支持多屏与 Per-Monitor DPI v2 窗口 1:1 对齐。 |
 
 ---
 
@@ -101,6 +102,7 @@
 - **运行环境**：[Node.js](https://nodejs.org/) **22.0+**（使用内置原生 `WebSocket`，自动兼容常规安装及 nvm / Volta / Scoop）
 - **宿主软件**：已安装本地版 Antigravity（自动探测 `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe` 等标准路径）
 - **可选依赖**：
+  - **Antigravity CLI (`agy`)**：仅在状态条需要同步 **Gemini / Claude 官方账号限额** 时需要（**对话上下文监控纯本地解析，无需此依赖**）。未安装时可在壁纸面板 **「状态条」** 页直接点击 **「一键安装 agy CLI」**，或在 PowerShell 运行 `irm https://antigravity.google/cli/install.ps1 | iex`
   - Steam **Wallpaper Engine**（仅在使用创意工坊壁纸时需要）
   - **FFmpeg**（以及 **Python 3**，用于解析 `.pkg` 多时段素材）——仅在需要将「场景壁纸」录制转为 `.mp4` 时需要
 
@@ -188,6 +190,12 @@ winget install Gyan.FFmpeg
 
 ## 进阶使用说明
 
+### 磨砂玻璃上下文与官方额度状态条（`v1.3` 新增）
+输入框正上方内置了一条 `24px` 纤薄全圆角状态条，与壁纸磨砂玻璃及 Antigravity 宿主字体原生融合，鼠标移入即可弹出同源通透磨砂浮窗，点击浮窗内 **「显示设置」** 可随时进入设置面板（点面板外任意位置即可自动收起）：
+- **外观与入口**：提供 **磨砂玻璃 / 全透明** 两档风格，兼容官方节日飘雪等特效零遮挡；状态条开启时默认自动收纳右下角原悬浮按钮，关闭状态条或离开对话页时自动恢复防丢入口。
+- **实时上下文监控（零外部依赖）**：按字节偏移增量读取本地 `transcript.jsonl`，精确显示当前会话实时 Token 占用、余量百分比与缓存命中率；可在面板自由切换上下文总量上限（`自动 Gemini 512K / Claude 200K`、`200K`、`512K`、`1M` 或自定义滑块）、调节超线提醒阈值（`50K ~ 900K`）及单独开关提醒。
+- **官方账号额度（Gemini / Claude）**：内置官方 Gemini 与 Claude 品牌图标，自动跟随当前对话模型单行展示 5h 与周限额；依赖官方 Antigravity CLI（`agy`），未安装时可在面板直接点击 **「一键安装 agy CLI」**，并在需要时一键拉起浏览器完成登录授权。
+
 ### 添加本地自定义壁纸
 打开右下角壁纸面板 → 切换到 **「自定义」** → 点击 **「目录」**（即 `custom-wallpapers/`）→ 拖入喜欢的视频、GIF 或图片 → 点击 **「刷新」** 即可选用。
 
@@ -215,6 +223,7 @@ winget install Gyan.FFmpeg
 - `workshopDir`：自定义 Steam 创意工坊 `431960` 目录路径（留空则自动跨盘符探测全部 Steam 库）
 - `cdpPort` / `serverPort`：若本地 `9222` 或 `17823` 端口冲突，可自行修改
 - `checkUpdates`：默认 `true`，在后台静默检查 GitHub Releases 并在面板顶部给出可忽略的新版本提示条；设为 `false` 可完全关闭检查
+- `usageBar`：状态条完整配置对象，包含总开关（`enabled`）、风格（`glass` / `transparent`）、是否隐藏右下角悬浮按钮（`hideFloatingButton`）、各项内容显示开关、自定义上下文总量上限（`contextLimitK`，`0` 为自动）与提醒阈值（`contextWarnAtK`）
 
 ---
 
@@ -239,7 +248,8 @@ antigravity-wallpaper/
 ├── ui-dialog.ps1            # 极简纯白 WPF 弹窗组件
 ├── server.mjs               # 本地 HTTP 媒体/控制服务 + CDP 热注入器 + 退出看门狗
 ├── client-inject.js         # Shadow DOM 悬浮壁纸面板 + 浅色/深色自适应磨砂主题引擎
-├── lib/                     # 核心模块：security.mjs、steam-vdf.mjs、wallpaper-scanner.mjs
+├── usage-bar-inject.js      # 自适应磨砂玻璃上下文与官方账号额度状态条（CDP 热注入）
+├── lib/                     # 核心模块：security、steam-vdf、wallpaper-scanner、usage-status-bar
 ├── test/                    # 零依赖 Node.js 单元测试（`npm test`）
 ├── splash.ps1               # 可选 WPF 并行开机动画（Per-Monitor DPI v2 + 多屏对齐）
 ├── record-scene.ps1         # 可选 Wallpaper Engine 场景壁纸转无缝 MP4 / 多时段录制脚本

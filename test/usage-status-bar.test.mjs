@@ -1,0 +1,396 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { existsSync } from 'node:fs';
+import { mkdtemp, mkdir, copyFile, writeFile, appendFile, rm } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { pathToFileURL } from 'node:url';
+import {
+  DEFAULT_USAGE_BAR_CONFIG,
+  sanitizeUsageBarConfig,
+  parseQuotaTsv,
+  formatModelShort,
+  detectModelFamily,
+  createUsageStatusBarService,
+} from '../lib/usage-status-bar.mjs';
+
+const chromium = [
+  process.env.CHROME_BIN,
+  process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+  process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe'),
+  '/usr/bin/chromium',
+  '/usr/bin/google-chrome',
+].find((exe) => exe && existsSync(exe));
+
+test('sanitizeUsageBarConfig, parseQuotaTsv and model helpers handle edge cases cleanly', () => {
+  const cfg = sanitizeUsageBarConfig({
+    enabled: 0,
+    style: 'invalid-style',
+    showClaude: false,
+    showContextWarning: false,
+    contextLimitK: 512,
+    contextWarnAtK: 400,
+  });
+  assert.equal(cfg.enabled, false);
+  assert.equal(cfg.style, 'glass');
+  assert.equal(cfg.showClaude, false);
+  assert.equal(cfg.showContextWarning, false);
+  assert.equal(cfg.contextLimitK, 512);
+  assert.equal(cfg.contextWarnAtK, 400);
+  assert.equal(sanitizeUsageBarConfig({ contextLimitK: 99999 }).contextLimitK, 2048);
+  assert.equal(sanitizeUsageBarConfig({ contextWarnAtK: 10 }).contextWarnAtK, 50);
+  assert.equal(cfg.showGemini, DEFAULT_USAGE_BAR_CONFIG.showGemini);
+  assert.equal(sanitizeUsageBarConfig({ style: 'minimal' }).style, 'transparent');
+  assert.equal(sanitizeUsageBarConfig({ style: 'capsule' }).style, 'glass');
+
+  const tsv = [
+    'Gemini Models\tWeekly Limit Remaining\t89%\t2026-12-27T08:23:40Z',
+    'Gemini Models\tFive Hour Limit Remaining\t59%\t2026-12-25T09:56:58Z',
+    'Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z',
+    'Claude and GPT models\tFive Hour Limit Remaining\t82%\t2026-12-25T11:00:00Z',
+  ].join('\r\n');
+  const parsed = parseQuotaTsv(tsv);
+  assert.ok(parsed);
+  assert.equal(parsed.gemini.fiveH.remainingPct, 59);
+  assert.equal(parsed.gemini.weekly.remainingPct, 89);
+  assert.equal(parsed.claude_gpt.fiveH.remainingPct, 82);
+  assert.equal(parsed.claude_gpt.weekly.remainingPct, 100);
+  assert.equal(parsed.claude_gpt.weekly.resetMs, null);
+  assert.equal(parsed.claude, null);
+  assert.equal(parsed.gpt, null);
+
+  const splitTsv = [
+    'Claude Models\tFive Hour Limit Remaining\t75%\t2026-12-25T11:00:00Z',
+    'GPT Models\tFive Hour Limit Remaining\t90%\t2026-12-25T11:00:00Z',
+  ].join('\n');
+  const splitParsed = parseQuotaTsv(splitTsv);
+  assert.equal(splitParsed.claude.fiveH.remainingPct, 75);
+  assert.equal(splitParsed.gpt.fiveH.remainingPct, 90);
+  assert.equal(splitParsed.claude_gpt, null);
+
+  assert.equal(formatModelShort('gemini-4-carbon-high'), 'Gemini 4 Carbon');
+  assert.equal(formatModelShort('claude-sonnet-4-5'), 'Claude Sonnet');
+  assert.equal(detectModelFamily('claude-sonnet-4'), 'claude');
+  assert.equal(detectModelFamily('gpt-oss-120b'), 'gpt');
+  assert.equal(detectModelFamily('gemini-4-neon-high'), 'gemini');
+});
+
+test('usage service supports Chinese/space paths, incremental JSONL appending, traversal guard and agy auto-install', async (t) => {
+  const baseTmp = await mkdtemp(path.join(os.tmpdir(), 'agy-状态条 边界-'));
+  t.after(() => rm(baseTmp, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }));
+
+  const brainRoot = path.join(baseTmp, 'brain 目录');
+  const convId = '11111111-2222-3333-4444-555555555555';
+  const logDir = path.join(brainRoot, convId, '.system_generated', 'logs');
+  await mkdir(logDir, { recursive: true });
+  const txPath = path.join(logDir, 'transcript.jsonl');
+
+  await writeFile(
+    txPath,
+    JSON.stringify({
+      step_index: 1,
+      model: 'gemini-4-carbon-high',
+      input_tokens: 10000,
+      cache_read_tokens: 90000,
+      output_tokens: 800,
+      created_at: '2026-12-25T06:00:00Z',
+    }) + '\n',
+    'utf8'
+  );
+
+  let binaryInstalled = false;
+  let usageCallCount = 0;
+  let currentCfg = { ...DEFAULT_USAGE_BAR_CONFIG };
+
+  const svc = createUsageStatusBarService({
+    installRoot: baseTmp,
+    brainRoot,
+    getUsageBarConfig: () => currentCfg,
+    resolveBinaryOverride: () => (
+      binaryInstalled
+        ? { found: true, exePath: 'C:\\fake\\agy.exe', version: '1.5.19', mtimeMs: 1 }
+        : { found: false, exePath: '', version: '', mtimeMs: 0 }
+    ),
+    execUsageOverride: async () => {
+      usageCallCount++;
+      return [
+        'Gemini Models\tFive Hour Limit Remaining\t64%\t2026-12-25T10:00:00Z',
+        'Claude and GPT models\tFive Hour Limit Remaining\t95%\t2026-12-25T10:00:00Z',
+      ].join('\n');
+    },
+    runInstallOverride: async () => {
+      await new Promise((r) => setTimeout(r, 40));
+      binaryInstalled = true;
+    },
+  });
+  t.after(() => svc.dispose());
+
+  // 1. Missing agy binary: context works locally, quota reports depStatus='missing', zero agy invocations
+  const snap1 = await svc.collectSnapshot({ conversationId: convId });
+  assert.equal(snap1.quota.depStatus, 'missing');
+  assert.equal(usageCallCount, 0);
+  assert.equal(snap1.context.contextTokens, 100000);
+  assert.equal(snap1.context.cacheHitRate, 90);
+  assert.equal(snap1.context.modelLabel, 'Gemini 4 Carbon');
+
+  // 2. Path traversal attempt in conversationId is rejected safely
+  const traversalSnap = await svc.collectSnapshot({ conversationId: '../../Windows/System32', isNewChat: true });
+  assert.equal(traversalSnap.context.conversationId, '');
+  assert.equal(traversalSnap.context.isNewChat, true);
+
+  // 3. Incremental append with a trailing incomplete JSON line (streaming safety)
+  await appendFile(
+    txPath,
+    JSON.stringify({
+      step_index: 2,
+      model: 'claude-sonnet-4',
+      input_tokens: 25000,
+      cache_read_tokens: 150000,
+      output_tokens: 1200,
+      created_at: '2026-12-25T06:02:00Z',
+    }) + '\n{"step_index":3,"model":"claude-sonnet-4","input_tok',
+    'utf8'
+  );
+
+  const snap2 = await svc.collectSnapshot({ conversationId: convId });
+  assert.equal(snap2.context.turnCount, 2);
+  assert.equal(snap2.context.contextTokens, 175000);
+  assert.equal(snap2.context.overRecommended, true); // 175K >= 170K (85% of 200K Claude window)
+  assert.equal(snap2.context.modelFamily, 'claude');
+
+  // Complete the trailing line 3
+  await appendFile(
+    txPath,
+    'ens":10000,"cache_read_tokens":170000,"output_tokens":500,"created_at":"2026-12-25T06:03:00Z"}\n',
+    'utf8'
+  );
+  const snap3 = await svc.collectSnapshot({ conversationId: convId });
+  assert.equal(snap3.context.turnCount, 3);
+  assert.equal(snap3.context.contextTokens, 180000);
+
+  // 4. One-click install transitions missing -> installing -> installed + auto quota refresh
+  const installingSnap = await svc.startInstallAgy({ conversationId: convId });
+  assert.equal(installingSnap.quota.depStatus, 'installing');
+  await new Promise((r) => setTimeout(r, 90));
+
+  const readySnap = await svc.collectSnapshot({ conversationId: convId });
+  assert.equal(readySnap.quota.depStatus, 'installed');
+  assert.equal(readySnap.quota.depVersion, '1.5.19');
+  assert.equal(readySnap.quota.groups.gemini.fiveH.remainingPct, 64);
+  assert.equal(readySnap.quota.groups.claude_gpt.fiveH.remainingPct, 95);
+  assert.equal(usageCallCount, 1);
+
+  // 5. Turning all quota toggles off skips background agy calls
+  currentCfg = { ...DEFAULT_USAGE_BAR_CONFIG, showGemini: false, showClaude: false };
+  await svc.collectSnapshot({ conversationId: convId });
+  assert.equal(usageCallCount, 1);
+});
+
+async function exerciseUsageBarAndPanel() {
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const check = (ok, label) => { if (!ok) throw new Error(label); };
+  try {
+    await wait(350);
+    const wpShadow = document.querySelector('#agy-wp-host')?.shadowRoot;
+    const ubHost = document.querySelector('#agy-usage-status-bar');
+    check(Boolean(wpShadow && ubHost && ubHost.shadowRoot), 'both wallpaper host and usage status bar mounted');
+    // Verify mounting inside .surface-composer right above .surface-composer-card (keeps official snow on top)
+    check(ubHost.parentElement?.id === 'composerOuter' && ubHost.nextElementSibling?.id === 'composerCard', 'status bar mounted cleanly inside .surface-composer above .surface-composer-card');
+    check(ubHost.getAttribute('data-style') === 'glass', 'default glass style applied');
+    check(ubHost.getAttribute('data-wp-active') === '1', 'status bar detects active wallpaper frosted-glass mode');
+    check(wpShadow.getElementById('triggerBtn').style.display === 'none', 'redundant bottom-right trigger auto-hidden while status bar is mounted');
+
+    // Initially fixture simulates missing agy CLI: bar shows context (180K/512K -> 65%) + install pill, no redundant right-end wallpaper icon
+    const ubShadow = ubHost.shadowRoot;
+    check(ubShadow.textContent.includes('上下文') && ubShadow.textContent.includes('65%'), 'context metric rendered without agy CLI');
+    check(ubShadow.textContent.includes('安装 agy 检测额度'), 'missing agy dependency badge shown on bar');
+    check(!ubShadow.getElementById('ubWallpaperBtn'), 'no redundant wallpaper icon inside status pill');
+
+    // Verify no redundant wallpaper button in bar or popover footer
+    check(!ubShadow.getElementById('ubOpenWallpaperBtn'), 'no redundant wallpaper button in popover footer');
+
+    // Click "显示设置" inside status bar popover to jump straight to panel's 状态条 tab
+    const setBtn = ubShadow.getElementById('ubOpenSettingsBtn');
+    check(Boolean(setBtn), 'settings jump button rendered in popover');
+    setBtn.click();
+    await wait(80);
+    check(wpShadow.getElementById('panel').classList.contains('open'), 'popover settings button opened wallpaper panel');
+    check(wpShadow.querySelector('.tab[data-tab="usage"]').classList.contains('active'), 'panel jumped directly to usage tab');
+    check(!wpShadow.querySelector('[data-ubkey="showGpt"]'), 'GPT toggle removed cleanly');
+
+    // Trigger 1-click agy install from panel
+    const installBtn = wpShadow.getElementById('ubInstallAgyBtn');
+    check(Boolean(installBtn), '1-click install agy button shown in panel');
+    installBtn.click();
+    await wait(80);
+    check(wpShadow.getElementById('bodyArea').textContent.includes('已就绪 v1.5.19'), 'panel reflects installed agy CLI version');
+
+    // Switch style to transparent and enable context token count; confirm multi-pool side-by-side toggle is removed
+    check(!wpShadow.getElementById('ubScopePills'), 'side-by-side quota scope toggle removed cleanly');
+    wpShadow.querySelector('[data-style="transparent"]').click();
+    await wait(40);
+    check(ubHost.getAttribute('data-style') === 'transparent', 'live style switch to transparent');
+
+    wpShadow.querySelector('[data-ubkey="showContextTokens"]').click();
+    await wait(120);
+
+    // Force bar refresh after agy install: bar shows active Gemini quota on single line, popover shows both Gemini & Claude
+    window.__AGY_USAGE_BAR_INST__.onReconnect();
+    await wait(120);
+    const barText = ubShadow.querySelector('.bar').textContent;
+    const popText = ubShadow.querySelector('.popover').textContent;
+    check(barText.includes('Gemini') && barText.includes('61%'), 'Gemini quota rendered on bar');
+    check(!barText.includes('Claude'), 'bar stays single-line following active Gemini model');
+    check(popText.includes('Claude') && !popText.includes('GPT') && popText.includes('92%'), 'popover displays Claude quota cleanly without GPT');
+    check(barText.includes('180.0K'), 'optional context token count chip rendered on bar');
+
+    // Switch theme to dark -> status bar updates data-theme="dark" immediately
+    wpShadow.querySelector('#themePills [data-theme="dark"]').click();
+    await wait(50);
+    check(ubHost.getAttribute('data-theme') === 'dark', 'status bar syncs dark theme live');
+
+    // Verify custom context limit preset (1M) and warning switch live update
+    wpShadow.querySelector('[data-limitk="1000"]').click();
+    await wait(50);
+    check(ubShadow.querySelector('.bar').textContent.includes('82%'), 'switching context limit to 1M recalculates remaining percentage live (180K/1M -> 82%)');
+    wpShadow.querySelector('[data-ubkey="showContextWarning"]').click();
+    await wait(40);
+    check(wpShadow.querySelector('[data-ubkey="showContextWarning"]').getAttribute('aria-pressed') === 'false', 'context warning toggle persists');
+
+    // Toggle hideFloatingButton off -> corner button reappears; toggle back on -> hides again
+    wpShadow.getElementById('ubHideTriggerSwitch').click();
+    await wait(40);
+    check(wpShadow.getElementById('triggerBtn').style.display === 'flex', 'corner trigger restores when hideFloatingButton turned off');
+    wpShadow.getElementById('ubHideTriggerSwitch').click();
+    await wait(40);
+    check(wpShadow.getElementById('triggerBtn').style.display === 'none', 'corner trigger hides again when hideFloatingButton turned on');
+
+    // Toggle master switch off -> unmounts status bar AND automatically restores corner trigger so user is never locked out
+    wpShadow.getElementById('ubMasterSwitch').click();
+    await wait(50);
+    check(!document.querySelector('#agy-usage-status-bar'), 'master switch off unmounts status bar');
+    check(wpShadow.getElementById('triggerBtn').style.display === 'flex', 'corner trigger auto-restores as safety fallback when status bar disabled');
+    wpShadow.getElementById('ubMasterSwitch').click();
+    await wait(80);
+    check(Boolean(document.querySelector('#agy-usage-status-bar')), 'master switch on remounts status bar');
+    check(wpShadow.getElementById('triggerBtn').style.display === 'none', 'corner trigger auto-hides again when status bar remounted');
+
+    document.getElementById('result').textContent = 'passed';
+  } catch (err) {
+    document.getElementById('result').textContent = String(err.stack || err);
+  }
+}
+
+test('status bar and wallpaper panel usage tab sync styles, toggles, theme and agy dependency in headless Chromium', { skip: !chromium }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'agy-ub-e2e-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }));
+  await copyFile(new URL('../client-inject.js', import.meta.url), path.join(root, 'client-inject.js'));
+  await copyFile(new URL('../usage-bar-inject.js', import.meta.url), path.join(root, 'usage-bar-inject.js'));
+  await writeFile(path.join(root, 'photo.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
+
+  const page = path.join(root, 'ub-panel.html');
+  await writeFile(
+    page,
+    [
+      '<!doctype html><meta charset="utf-8"><title>UsageBar E2E</title><body style="margin:0;height:720px;display:flex;flex-direction:column;justify-content:flex-end;">',
+      '<main id="root" style="padding:24px;">',
+      '  <div data-testid="user-message-content">Hello</div>',
+      '  <div id="composerWrap" style="max-width:720px;margin-top:220px;">',
+      '    <div id="composerOuter" class="surface-composer">',
+      '      <div id="composerCard" class="surface-composer-card" style="border-radius:18px;border:1px solid rgba(0,0,0,0.12);background:rgb(250,250,250);padding:12px;height:84px;">',
+      '        <div data-lexical-editor="true" contenteditable="true" role="textbox" style="width:640px;height:36px;">Prompt</div>',
+      '      </div>',
+      '    </div>',
+      '  </div>',
+      '</main><output id="result">pending</output>',
+      '<script>',
+      'window.fixtureAgyInstalled = false;',
+      'window.fixtureCfg = { selectedId: "photo", enabled: true, themeMode: "light" };',
+      'window.__AGY_WP_BOOTSTRAP__ = { serverUrl: location.href.replace(/\\/[^/]*$/, ""), session: "ub-sess", apiToken: "tok-1", config: window.fixtureCfg };',
+      'function makeSnap() {',
+      '  return {',
+      '    generatedAt: Date.now(),',
+      '    context: {',
+      '      conversationId: "11111111-2222-3333-4444-555555555555",',
+      '      model: "gemini-4-carbon-high",',
+      '      modelLabel: "Gemini 4 Carbon",',
+      '      modelFamily: "gemini",',
+      '      isNewChat: false,',
+      '      contextTokens: 180000,',
+      '      contextLimit: 1000000,',
+      '      recommendedLimit: 300000,',
+      '      overRecommended: false,',
+      '      usedPct: 18,',
+      '      remainingPct: 82,',
+      '      cacheHitRate: 94,',
+      '      lastCacheHitRate: 94,',
+      '      convCacheHitRate: 92,',
+      '      turnCount: 6,',
+      '      outputTokens: 920,',
+      '    },',
+      '    quota: window.fixtureAgyInstalled ? {',
+      '      depStatus: "installed",',
+      '      depVersion: "1.5.19",',
+      '      fetchedAt: Date.now(),',
+      '      loading: false,',
+      '      authStatus: "ok",',
+      '      groups: {',
+      '        gemini: { key: "gemini", name: "Gemini", fiveH: { remainingPct: 61, resetMs: Date.now() + 7200000 }, weekly: { remainingPct: 88, resetMs: Date.now() + 172800000 } },',
+      '        claude_gpt: { key: "claude_gpt", name: "Claude·GPT", shared: true, fiveH: { remainingPct: 92, resetMs: Date.now() + 7200000 }, weekly: { remainingPct: 100, resetMs: null } },',
+      '      }',
+      '    } : {',
+      '      depStatus: "missing",',
+      '      depVersion: "",',
+      '      installCmd: "irm https://antigravity.google/cli/install.ps1 | iex",',
+      '      fetchedAt: 0,',
+      '      loading: false,',
+      '      authStatus: "ok",',
+      '      groups: null,',
+      '    }',
+      '  };',
+      '}',
+      'window.fetch = async (url, init = {}) => {',
+      '  const ep = new URL(url).pathname;',
+      '  if (ep.endsWith("/api/config")) {',
+      '    if (init.method === "POST" && init.body) {',
+      '      const p = JSON.parse(init.body);',
+      '      window.fixtureCfg = { ...window.fixtureCfg, ...p, usageBar: { ...(window.fixtureCfg.usageBar || {}), ...(p.usageBar || {}) } };',
+      '    }',
+      '    return new Response(JSON.stringify(window.fixtureCfg));',
+      '  }',
+      '  if (ep.endsWith("/api/wallpapers")) return new Response(JSON.stringify({ items: [{ id: "photo", title: "Lake", kind: "image", source: "custom", ext: ".png", mediaUrl: "/photo.svg" }], hiddenItems: [], counts: { total: 1 } }));',
+      '  if (ep.endsWith("/api/update")) return new Response(JSON.stringify({ ok: true, hasUpdate: false }));',
+      '  if (ep.endsWith("/api/usage/install-agy")) { window.fixtureAgyInstalled = true; return new Response(JSON.stringify({ ok: true, snapshot: makeSnap() })); }',
+      '  if (ep.endsWith("/api/usage/snapshot")) return new Response(JSON.stringify({ ok: true, snapshot: makeSnap() }));',
+      '  return new Response(JSON.stringify({ ok: true }));',
+      '};',
+      '</script>',
+      '<script src="client-inject.js"></script>',
+      '<script src="usage-bar-inject.js"></script>',
+      '<script>window.addEventListener("load", (' + exerciseUsageBarAndPanel.toString() + '));</script>',
+    ].join('\n'),
+    'utf8'
+  );
+
+  const { stdout } = await promisify(execFile)(
+    chromium,
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--disable-extensions',
+      '--disable-background-networking',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--user-data-dir=' + path.join(root, 'profile'),
+      '--window-size=1100,820',
+      '--virtual-time-budget=5000',
+      '--dump-dom',
+      pathToFileURL(page).href,
+    ],
+    { windowsHide: true, timeout: 30000, maxBuffer: 2 * 1024 * 1024 }
+  );
+  const result = /<output id="result">([\s\S]*?)<\/output>/.exec(stdout)?.[1];
+  assert.equal(result, 'passed');
+});

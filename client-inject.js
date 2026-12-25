@@ -2,8 +2,8 @@
   const boot = window.__AGY_WP_BOOTSTRAP__ || {};
   const SERVER_URL = boot.serverUrl || 'http://127.0.0.1:17823';
   const API_TOKEN = boot.apiToken || '';
-  const APP_VERSION = boot.version || '1.2.1';
-  const INJECT_VERSION = 13;
+  const APP_VERSION = boot.version || '1.3.0';
+  const INJECT_VERSION = 22;
 
   function apiHeaders(extra = {}) {
     return API_TOKEN ? { 'X-Agy-Token': API_TOKEN, ...extra } : { ...extra };
@@ -34,6 +34,24 @@
   window.__AGY_WP_LOADED__ = true;
   window.__AGY_WP_VERSION__ = INJECT_VERSION;
 
+  const DEFAULT_USAGE_BAR = {
+    enabled: true,
+    style: 'glass',
+    hideFloatingButton: true,
+    showContext: true,
+    showContextTokens: false,
+    showCacheHit: false,
+    showContextWarning: true,
+    contextLimitK: 0,
+    contextWarnAtK: 300,
+    showGemini: true,
+    showClaude: true,
+    showFiveHour: true,
+    showWeekly: true,
+    showCountdown: true,
+    showModelName: true,
+  };
+
   const DEFAULT_UI = {
     enabled: true,
     paused: false,
@@ -58,10 +76,15 @@
     workshopDir: '',
     checkUpdates: true,
     dismissedUpdateVersion: '',
+    usageBar: { ...DEFAULT_USAGE_BAR },
   };
 
   let state = {
-    config: { ...DEFAULT_UI, ...(boot.config || {}) },
+    config: {
+      ...DEFAULT_UI,
+      ...(boot.config || {}),
+      usageBar: { ...DEFAULT_USAGE_BAR, ...((boot.config && boot.config.usageBar) || {}) },
+    },
     wallpapers: [],
     libraryLoaded: false,
     libraryError: false,
@@ -72,8 +95,9 @@
     scanInfo: null,
     splash: { enabled: false, muted: true, activeFile: '', files: [] },
     guard: { loaded: false, busy: false, enabled: false, running: false, error: '' },
+    usageStatus: { loaded: false, loading: false, copied: false, snapshot: null },
     panelOpen: false,
-    activeTab: 'all', // 'all' | 'video' | 'scene' | 'custom' | 'hidden' | 'splash'
+    activeTab: 'all', // 'all' | 'video' | 'scene' | 'custom' | 'hidden' | 'usage' | 'splash'
     search: '',
     advancedSlidersOpen: false,
     pendingSceneId: '',
@@ -156,14 +180,31 @@
     return 'light';
   }
 
+  function detectHostFontFamily() {
+    try {
+      const target = document.querySelector('#root') || document.body;
+      if (target) {
+        const ff = getComputedStyle(target).fontFamily;
+        if (ff && ff.trim()) return ff.trim();
+      }
+    } catch {}
+    return '"Google Sans Flex", "Google Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  }
+
   function syncHostThemeClass() {
     const nextTheme = detectHostTheme();
     state.effectiveTheme = nextTheme;
     const isDark = nextTheme === 'dark';
+    const isWpActive = document.documentElement.classList.contains('agy-wp-active');
     document.documentElement.classList.toggle('agy-wp-theme-dark', isDark);
     document.documentElement.classList.toggle('agy-wp-theme-light', !isDark);
+    const hostEl = document.getElementById('agy-wp-host');
+    if (hostEl) {
+      hostEl.style.setProperty('--agy-host-font', detectHostFontFamily());
+    }
     if (refs && refs.panel) {
       refs.panel.classList.toggle('dark', isDark);
+      refs.panel.classList.toggle('wp-glass', isWpActive);
     }
     if (refs && refs.triggerBtn) {
       refs.triggerBtn.classList.toggle('dark', isDark);
@@ -526,6 +567,9 @@
     const isActive = Boolean(state.config.enabled && state.config.selectedId && item);
 
     document.documentElement.classList.toggle('agy-wp-active', isActive);
+    if (refs && refs.panel) {
+      refs.panel.classList.toggle('wp-glass', isActive);
+    }
     if (!isActive) {
       if (currentMediaKey) {
         slot.innerHTML = '';
@@ -840,6 +884,7 @@
   const onWindowLayoutEvent = () => scheduleZoneTagging(120);
   let onWindowResizePanel = null;
   let onDocumentKeydown = null;
+  let onDocumentPointerDown = null;
   let themeAttrObserver = null;
   let colorSchemeMedia = null;
   let onColorSchemeChange = null;
@@ -913,6 +958,7 @@
 
   let scenePollTimer = null;
   let timevarClockTimer = null;
+  let usageTabPollTimer = null;
 
   function onTimevarClockTick() {
     const item = resolveSelectedWallpaper();
@@ -929,6 +975,11 @@
     if (zoneTimer) clearTimeout(zoneTimer);
     if (scenePollTimer) clearInterval(scenePollTimer);
     if (timevarClockTimer) clearInterval(timevarClockTimer);
+    if (usageTabPollTimer) clearInterval(usageTabPollTimer);
+    delete window.__AGY_WP_OPEN_TAB__;
+    delete window.__AGY_WP_TOGGLE_PANEL__;
+    delete window.__AGY_WP_SYNC_TRIGGER__;
+    delete window.__AGY_WP_HAS_UPDATE__;
     document.removeEventListener('visibilitychange', onTimevarClockTick);
     if (activeObserver) {
       try { activeObserver.disconnect(); } catch {}
@@ -946,6 +997,7 @@
     window.removeEventListener('resize', onWindowLayoutEvent);
     if (onWindowResizePanel) window.removeEventListener('resize', onWindowResizePanel);
     if (onDocumentKeydown) document.removeEventListener('keydown', onDocumentKeydown);
+    if (onDocumentPointerDown) document.removeEventListener('pointerdown', onDocumentPointerDown, true);
     clearZones();
     document.documentElement.classList.remove('agy-wp-active', 'agy-wp-sidebar-tinted', 'agy-wp-theme-dark', 'agy-wp-theme-light');
     const oldBg = document.getElementById('agy-wp-bg-layer');
@@ -980,7 +1032,18 @@
     const prevScope = state.config.workshopScope || 'current-account';
     const prevDir = state.config.workshopDir;
     const prevHidden = state.config.hiddenIds || [];
-    state.config = { ...state.config, ...(nextCfg || {}), ...inFlightPatch, ...pendingPatch };
+    const mergedUsageBar = {
+      ...DEFAULT_USAGE_BAR,
+      ...(state.config.usageBar || {}),
+      ...((nextCfg && nextCfg.usageBar) || {}),
+      ...(inFlightPatch.usageBar || {}),
+      ...(pendingPatch.usageBar || {}),
+    };
+    state.config = { ...state.config, ...(nextCfg || {}), ...inFlightPatch, ...pendingPatch, usageBar: mergedUsageBar };
+    try { window.__AGY_USAGE_BAR_APPLY__?.(state.config); } catch {}
+    if (state.activeTab === 'usage') {
+      renderUsageTab();
+    }
     const nextHideAdult = Boolean(state.config.hideAdult);
     const nextScope = state.config.workshopScope || 'current-account';
     const nextHidden = state.config.hiddenIds || [];
@@ -1011,12 +1074,20 @@
   let saveQueue = Promise.resolve();
   async function savePatch(patch, immediate = false) {
     configRevision++;
+    if (patch && patch.usageBar && typeof patch.usageBar === 'object') {
+      const mergedUb = { ...DEFAULT_USAGE_BAR, ...(state.config.usageBar || {}), ...(pendingPatch.usageBar || {}), ...patch.usageBar };
+      patch = { ...patch, usageBar: mergedUb };
+    }
     Object.assign(pendingPatch, patch);
     state.config = { ...state.config, ...patch };
+    try { window.__AGY_USAGE_BAR_APPLY__?.(state.config); } catch {}
     syncHostThemeClass();
     applyCssVars(state.config);
     updateBackgroundMedia();
     syncUiControls();
+    if (state.activeTab === 'usage' && patch && 'usageBar' in patch) {
+      renderUsageTab();
+    }
     if ('hideAdult' in patch) {
       renderGrid();
       renderMetaLine();
@@ -1307,10 +1378,11 @@
           inset: 0;
           pointer-events: none;
           z-index: 2147483000;
-          font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+          font-family: var(--agy-host-font, "Google Sans Flex", "Google Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
           color: #1e293b;
         }
         * { box-sizing: border-box; }
+        button, input, textarea, select { font-family: inherit; }
 
         .trigger {
           pointer-events: auto;
@@ -1365,13 +1437,77 @@
           max-height: min(76vh, 660px);
           display: none;
           flex-direction: column;
-          background: rgba(255, 255, 255, 0.88);
-          backdrop-filter: blur(28px) saturate(1.35);
-          -webkit-backdrop-filter: blur(28px) saturate(1.35);
-          border: 1px solid rgba(15, 23, 42, 0.08);
+          background: rgba(255, 255, 255, 0.82);
+          backdrop-filter: blur(26px) saturate(1.45);
+          -webkit-backdrop-filter: blur(26px) saturate(1.45);
+          border: 1px solid rgba(15, 23, 42, 0.09);
           border-radius: 18px;
-          box-shadow: 0 22px 54px rgba(15, 23, 42, 0.14);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 22px 54px rgba(15, 23, 42, 0.14);
           overflow: hidden;
+        }
+        .panel.wp-glass {
+          background: rgba(255, 255, 255, 0.30);
+          border-color: rgba(255, 255, 255, 0.62);
+          backdrop-filter: blur(22px) saturate(1.42);
+          -webkit-backdrop-filter: blur(22px) saturate(1.42);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.52), 0 20px 50px rgba(15, 23, 42, 0.13);
+        }
+        .panel.wp-glass .head {
+          border-bottom-color: rgba(255, 255, 255, 0.34);
+        }
+        .panel.wp-glass .meta,
+        .panel.wp-glass .sub-note,
+        .panel.wp-glass .scope-meta,
+        .panel.wp-glass .slider-head,
+        .panel.wp-glass .slider-label {
+          color: #334155;
+        }
+        .panel.wp-glass .tabs,
+        .panel.wp-glass .pill-group,
+        .panel.wp-glass .dur-group {
+          background: rgba(15, 23, 42, 0.065);
+        }
+        .panel.wp-glass .tab,
+        .panel.wp-glass .pill-btn,
+        .panel.wp-glass .dur-btn {
+          color: #334155;
+        }
+        .panel.wp-glass .tab.active,
+        .panel.wp-glass .pill-btn.active,
+        .panel.wp-glass .dur-btn.active {
+          background: rgba(255, 255, 255, 0.56);
+          color: #0f172a;
+        }
+        .panel.wp-glass .icon-btn,
+        .panel.wp-glass .search,
+        .panel.wp-glass .ub-style-btn,
+        .panel.wp-glass .ub-chip,
+        .panel.wp-glass .splash-file-item {
+          background: rgba(255, 255, 255, 0.28);
+          border-color: rgba(255, 255, 255, 0.48);
+          color: #1e293b;
+        }
+        .panel.wp-glass .icon-btn:hover,
+        .panel.wp-glass .search:focus,
+        .panel.wp-glass .ub-style-btn:hover,
+        .panel.wp-glass .ub-chip:hover {
+          background: rgba(255, 255, 255, 0.54);
+        }
+        .panel.wp-glass .ub-style-btn.active,
+        .panel.wp-glass .ub-chip.on {
+          background: rgba(239, 246, 255, 0.58);
+          border-color: rgba(37, 99, 235, 0.45);
+        }
+        .panel.wp-glass .scope-row,
+        .panel.wp-glass .filter-row,
+        .panel.wp-glass .scene-guide,
+        .panel.wp-glass .splash-card {
+          background: rgba(255, 255, 255, 0.20);
+          border-color: rgba(255, 255, 255, 0.42);
+        }
+        .panel.wp-glass .footer {
+          background: rgba(255, 255, 255, 0.14);
+          border-top-color: rgba(255, 255, 255, 0.36);
         }
         .panel.open {
           display: flex;
@@ -1466,7 +1602,7 @@
         }
         .tabs {
           display: grid;
-          grid-template-columns: repeat(5, 1fr);
+          grid-template-columns: repeat(7, minmax(0, 1fr));
           background: rgba(241, 245, 249, 0.85);
           padding: 3px;
           border-radius: 10px;
@@ -1476,9 +1612,9 @@
           border: none;
           background: transparent;
           color: #64748b;
-          font-size: 11.5px;
+          font-size: 11px;
           font-weight: 500;
-          padding: 5px 2px;
+          padding: 5px 1px;
           border-radius: 7px;
           cursor: pointer;
           transition: background 0.15s ease, color 0.15s ease;
@@ -2035,12 +2171,56 @@
           border-color: rgba(96, 165, 250, 0.45);
         }
         .panel.dark {
-          background: rgba(15, 20, 32, 0.90);
-          border-color: rgba(255, 255, 255, 0.12);
-          box-shadow: 0 24px 60px rgba(0, 0, 0, 0.52);
+          background: rgba(15, 20, 32, 0.84);
+          border-color: rgba(255, 255, 255, 0.13);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 24px 60px rgba(0, 0, 0, 0.52);
           color: #e2e8f0;
         }
-        .panel.dark .head { border-bottom-color: rgba(255, 255, 255, 0.08); }
+        .panel.dark.wp-glass {
+          background: rgba(14, 18, 28, 0.38);
+          border-color: rgba(255, 255, 255, 0.16);
+          backdrop-filter: blur(22px) saturate(1.40);
+          -webkit-backdrop-filter: blur(22px) saturate(1.40);
+        }
+        .panel.dark.wp-glass .meta,
+        .panel.dark.wp-glass .sub-note,
+        .panel.dark.wp-glass .scope-meta,
+        .panel.dark.wp-glass .slider-head,
+        .panel.dark.wp-glass .slider-label {
+          color: #cbd5e1;
+        }
+        .panel.dark.wp-glass .tab,
+        .panel.dark.wp-glass .pill-btn,
+        .panel.dark.wp-glass .dur-btn {
+          color: #cbd5e1;
+        }
+        .panel.dark.wp-glass .tab.active,
+        .panel.dark.wp-glass .pill-btn.active,
+        .panel.dark.wp-glass .dur-btn.active {
+          background: rgba(255, 255, 255, 0.16);
+          color: #f8fafc;
+        }
+        .panel.dark.wp-glass .icon-btn,
+        .panel.dark.wp-glass .search,
+        .panel.dark.wp-glass .ub-style-btn,
+        .panel.dark.wp-glass .ub-chip,
+        .panel.dark.wp-glass .splash-file-item {
+          background: rgba(255, 255, 255, 0.07);
+          border-color: rgba(255, 255, 255, 0.13);
+          color: #f1f5f9;
+        }
+        .panel.dark.wp-glass .scope-row,
+        .panel.dark.wp-glass .filter-row,
+        .panel.dark.wp-glass .scene-guide,
+        .panel.dark.wp-glass .splash-card {
+          background: rgba(255, 255, 255, 0.055);
+          border-color: rgba(255, 255, 255, 0.11);
+        }
+        .panel.dark.wp-glass .footer {
+          background: rgba(0, 0, 0, 0.16);
+          border-top-color: rgba(255, 255, 255, 0.10);
+        }
+        .panel.dark .head { border-bottom-color: rgba(255, 255, 255, 0.09); }
         .panel.dark .title { color: #f8fafc; }
         .panel.dark .meta,
         .panel.dark .sub-note,
@@ -2048,18 +2228,18 @@
         .panel.dark .slider-head,
         .panel.dark .slider-label { color: #94a3b8; }
         .panel.dark .icon-btn {
-          background: rgba(30, 41, 59, 0.78);
+          background: rgba(255, 255, 255, 0.08);
           border-color: rgba(255, 255, 255, 0.12);
           color: #e2e8f0;
         }
         .panel.dark .icon-btn:hover {
-          background: rgba(51, 65, 85, 0.92);
+          background: rgba(255, 255, 255, 0.16);
           color: #ffffff;
         }
         .panel.dark .tabs,
         .panel.dark .pill-group,
         .panel.dark .dur-group {
-          background: rgba(30, 41, 59, 0.85);
+          background: rgba(255, 255, 255, 0.07);
         }
         .panel.dark .tab,
         .panel.dark .pill-btn,
@@ -2067,25 +2247,29 @@
         .panel.dark .tab.active,
         .panel.dark .pill-btn.active,
         .panel.dark .dur-btn.active {
-          background: rgba(51, 65, 85, 0.95);
+          background: rgba(255, 255, 255, 0.16);
           color: #f8fafc;
         }
         .panel.dark .search {
-          background: rgba(30, 41, 59, 0.78);
+          background: rgba(255, 255, 255, 0.08);
           border-color: rgba(255, 255, 255, 0.12);
           color: #f8fafc;
         }
         .panel.dark .search:focus {
-          background: rgba(30, 41, 59, 0.96);
+          background: rgba(255, 255, 255, 0.14);
           border-color: rgba(96, 165, 250, 0.55);
         }
         .panel.dark .filter-row,
         .panel.dark .scope-row,
         .panel.dark .scene-guide,
         .panel.dark .splash-card {
-          background: rgba(30, 41, 59, 0.62);
-          border-color: rgba(255, 255, 255, 0.08);
+          background: rgba(255, 255, 255, 0.065);
+          border-color: rgba(255, 255, 255, 0.10);
           color: #cbd5e1;
+        }
+        .panel.dark .footer {
+          border-top-color: rgba(255, 255, 255, 0.09);
+          background: rgba(0, 0, 0, 0.22);
         }
         .panel.dark .scene-action {
           background: rgba(24, 34, 52, 0.92);
@@ -2118,10 +2302,6 @@
           border-color: #60a5fa;
           color: #93c5fd;
           background: rgba(30, 58, 138, 0.45);
-        }
-        .panel.dark .footer {
-          border-top-color: rgba(255, 255, 255, 0.08);
-          background: rgba(15, 23, 42, 0.72);
         }
         .panel.dark .sliders-advanced {
           border-top-color: rgba(255, 255, 255, 0.08);
@@ -2245,6 +2425,153 @@
           border-color: rgba(248, 113, 113, 0.35);
           color: #fecaca;
         }
+        .ub-style-grid {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 7px;
+        }
+        .ub-style-btn {
+          display: flex;
+          flex-direction: column;
+          align-items: flex-start;
+          gap: 2px;
+          padding: 7px 8px;
+          border-radius: 9px;
+          border: 1px solid rgba(15, 23, 42, 0.09);
+          background: rgba(255, 255, 255, 0.72);
+          color: #334155;
+          cursor: pointer;
+          text-align: left;
+          transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+        }
+        .ub-style-btn:hover {
+          background: #ffffff;
+          border-color: rgba(37, 99, 235, 0.35);
+        }
+        .ub-style-btn.active {
+          border-color: #2563eb;
+          background: rgba(239, 246, 255, 0.92);
+          color: #1e40af;
+          box-shadow: 0 2px 8px rgba(37, 99, 235, 0.12);
+        }
+        .ub-style-name {
+          font-size: 11.5px;
+          font-weight: 600;
+        }
+        .ub-style-desc {
+          font-size: 10px;
+          color: #64748b;
+          line-height: 1.35;
+        }
+        .ub-style-btn.active .ub-style-desc {
+          color: #3b82f6;
+        }
+        .ub-group-label {
+          font-size: 11px;
+          font-weight: 600;
+          color: #64748b;
+          margin-top: 2px;
+        }
+        .ub-chip-grid {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .ub-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          height: 26px;
+          padding: 0 9px;
+          border-radius: 999px;
+          border: 1px solid rgba(15, 23, 42, 0.10);
+          background: rgba(255, 255, 255, 0.72);
+          color: #475569;
+          font-size: 11.2px;
+          font-weight: 500;
+          cursor: pointer;
+          transition: all 0.14s ease;
+        }
+        .ub-chip:hover {
+          background: #ffffff;
+          border-color: rgba(37, 99, 235, 0.35);
+        }
+        .ub-chip.on {
+          border-color: rgba(37, 99, 235, 0.42);
+          background: rgba(239, 246, 255, 0.94);
+          color: #1d4ed8;
+        }
+        .ub-chip-dot {
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          background: #cbd5e1;
+          transition: background 0.14s ease;
+        }
+        .ub-chip.on .ub-chip-dot {
+          background: #2563eb;
+        }
+        .ub-status-pill {
+          display: inline-flex;
+          align-items: center;
+          height: 20px;
+          padding: 0 7px;
+          border-radius: 999px;
+          font-size: 10.5px;
+          font-weight: 600;
+          background: rgba(16, 185, 129, 0.12);
+          color: #047857;
+        }
+        .ub-status-pill.warn {
+          background: rgba(245, 158, 11, 0.14);
+          color: #b45309;
+        }
+        .ub-status-pill.info {
+          background: rgba(99, 102, 241, 0.13);
+          color: #4338ca;
+        }
+        .panel.dark .ub-style-btn,
+        .panel.dark .ub-chip {
+          background: rgba(255, 255, 255, 0.075);
+          border-color: rgba(255, 255, 255, 0.11);
+          color: #cbd5e1;
+        }
+        .panel.dark .ub-style-btn:hover,
+        .panel.dark .ub-chip:hover {
+          background: rgba(255, 255, 255, 0.14);
+          border-color: rgba(96, 165, 250, 0.45);
+        }
+        .panel.dark .ub-style-btn.active,
+        .panel.dark .ub-chip.on {
+          background: rgba(30, 58, 138, 0.48);
+          border-color: #60a5fa;
+          color: #bfdbfe;
+        }
+        .panel.dark .ub-style-desc,
+        .panel.dark .ub-group-label {
+          color: #94a3b8;
+        }
+        .panel.dark .ub-style-btn.active .ub-style-desc {
+          color: #93c5fd;
+        }
+        .panel.dark .ub-chip-dot {
+          background: #475569;
+        }
+        .panel.dark .ub-chip.on .ub-chip-dot {
+          background: #60a5fa;
+        }
+        .panel.dark .ub-status-pill {
+          background: rgba(16, 185, 129, 0.18);
+          color: #6ee7b7;
+        }
+        .panel.dark .ub-status-pill.warn {
+          background: rgba(245, 158, 11, 0.20);
+          color: #fcd34d;
+        }
+        .panel.dark .ub-status-pill.info {
+          background: rgba(99, 102, 241, 0.22);
+          color: #c7d2fe;
+        }
       </style>
 
       <button class="trigger" id="triggerBtn" type="button" aria-controls="panel" aria-expanded="false" title="壁纸与玻璃外观">
@@ -2275,6 +2602,7 @@
             <button class="tab" data-tab="scene">场景</button>
             <button class="tab" data-tab="custom">自定义</button>
             <button class="tab" data-tab="hidden" id="hiddenTabBtn">已隐藏</button>
+            <button class="tab" data-tab="usage">状态条</button>
             <button class="tab" data-tab="splash">启动</button>
           </div>
           <div class="search-row" id="searchRow">
@@ -2416,8 +2744,17 @@
     renderGrid();
   }
 
+  function syncFloatingTriggerVisibility() {
+    if (!refs.triggerBtn) return;
+    const ub = { ...DEFAULT_USAGE_BAR, ...(state.config.usageBar || {}) };
+    const barMounted = document.documentElement.classList.contains('agy-ub-mounted');
+    const shouldHide = Boolean(ub.enabled && ub.hideFloatingButton && barMounted);
+    refs.triggerBtn.style.display = shouldHide ? 'none' : 'flex';
+  }
+
   function positionTriggerAndPanel() {
     if (!refs.triggerBtn || !refs.panel) return;
+    syncFloatingTriggerVisibility();
     const pos = state.config.buttonPos || { right: 18, bottom: 18 };
     const right = Math.max(8, Math.min(window.innerWidth - 52, Number(pos.right) || 18));
     const bottom = Math.max(8, Math.min(window.innerHeight - 52, Number(pos.bottom) || 18));
@@ -2425,9 +2762,16 @@
     refs.triggerBtn.style.right = `${right}px`;
     refs.triggerBtn.style.bottom = `${bottom}px`;
 
-    const panelRight = Math.max(12, Math.min(window.innerWidth - 438, right));
+    const triggerHidden = refs.triggerBtn.style.display === 'none';
+    const panelRight = triggerHidden
+      ? Math.max(14, Math.min(window.innerWidth - 438, 18))
+      : Math.max(12, Math.min(window.innerWidth - 438, right));
     const spaceAbove = window.innerHeight - bottom - 46;
-    if (spaceAbove >= 320 || bottom < window.innerHeight * 0.5) {
+    if (triggerHidden) {
+      refs.panel.style.right = `${panelRight}px`;
+      refs.panel.style.bottom = '18px';
+      refs.panel.style.top = 'auto';
+    } else if (spaceAbove >= 320 || bottom < window.innerHeight * 0.5) {
       refs.panel.style.right = `${panelRight}px`;
       refs.panel.style.bottom = `${bottom + 44}px`;
       refs.panel.style.top = 'auto';
@@ -2508,18 +2852,37 @@
         t.classList.toggle('active', t.dataset.tab === nextTab);
       }
       const isSplash = state.activeTab === 'splash';
+      const isUsage = state.activeTab === 'usage';
       const isCustom = state.activeTab === 'custom';
       const isHidden = state.activeTab === 'hidden';
-      refs.searchRow.style.display = isSplash ? 'none' : 'flex';
-      if (refs.scopeRow) refs.scopeRow.style.display = (isSplash || isCustom || isHidden) ? 'none' : 'flex';
-      refs.filterRow.style.display = (isSplash || isCustom || isHidden) ? 'none' : 'flex';
+      if (!isUsage && usageTabPollTimer) {
+        clearInterval(usageTabPollTimer);
+        usageTabPollTimer = null;
+      }
+      refs.searchRow.style.display = (isSplash || isUsage) ? 'none' : 'flex';
+      if (refs.scopeRow) refs.scopeRow.style.display = (isSplash || isUsage || isCustom || isHidden) ? 'none' : 'flex';
+      refs.filterRow.style.display = (isSplash || isUsage || isCustom || isHidden) ? 'none' : 'flex';
       refs.footerArea.style.display = isSplash ? 'none' : 'flex';
       if (isSplash) {
         loadSplash();
         loadGuard();
+      } else if (isUsage) {
+        renderUsageTab();
+        loadUsageStatus(false);
       } else {
         renderGrid();
       }
+    };
+
+    window.__AGY_WP_OPEN_TAB__ = (tabName) => {
+      togglePanel(true);
+      switchTab(tabName || 'usage');
+    };
+    window.__AGY_WP_TOGGLE_PANEL__ = () => {
+      togglePanel();
+    };
+    window.__AGY_WP_SYNC_TRIGGER__ = () => {
+      positionTriggerAndPanel();
     };
 
     refs.tabs.addEventListener('click', (e) => {
@@ -2614,17 +2977,34 @@
         togglePanel(false);
       }
     };
+    onDocumentPointerDown = (e) => {
+      if (!state.panelOpen || !refs.panel) return;
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
+      if (path.includes(refs.panel) || (refs.triggerBtn && path.includes(refs.triggerBtn))) {
+        return;
+      }
+      togglePanel(false, { skipFocusRestore: true });
+    };
     window.addEventListener('resize', onWindowResizePanel, { passive: true });
     document.addEventListener('keydown', onDocumentKeydown);
+    document.addEventListener('pointerdown', onDocumentPointerDown, true);
   }
 
-  function togglePanel(force) {
+  function togglePanel(force, opts) {
     const wasOpen = state.panelOpen;
     state.panelOpen = typeof force === 'boolean' ? force : !state.panelOpen;
     refs.panel.classList.toggle('open', state.panelOpen);
     refs.triggerBtn.classList.toggle('active', state.panelOpen);
     refs.triggerBtn.setAttribute('aria-expanded', String(state.panelOpen));
-    if (wasOpen && !state.panelOpen) refs.triggerBtn.focus();
+    if (wasOpen && !state.panelOpen) {
+      if (usageTabPollTimer) {
+        clearInterval(usageTabPollTimer);
+        usageTabPollTimer = null;
+      }
+      if (!(opts && opts.skipFocusRestore) && refs.triggerBtn.style.display !== 'none') {
+        refs.triggerBtn.focus();
+      }
+    }
     if (state.panelOpen) {
       syncHostThemeClass();
       positionTriggerAndPanel();
@@ -2632,6 +3012,9 @@
       if (state.activeTab === 'splash') {
         loadSplash();
         loadGuard();
+      } else if (state.activeTab === 'usage') {
+        renderUsageTab();
+        loadUsageStatus(false);
       }
       pollSceneStatus();
       checkAppUpdate();
@@ -2698,6 +3081,7 @@
     renderScopeBar();
     renderTimevarBar();
     renderUpdateBanner();
+    positionTriggerAndPanel();
   }
 
   async function copyUpdatePrompt(text) {
@@ -2734,6 +3118,8 @@
       latest !== (state.config.dismissedUpdateVersion || '')
     );
     refs.triggerBtn.classList.toggle('has-update', shouldShow);
+    window.__AGY_WP_HAS_UPDATE__ = shouldShow;
+    try { window.__AGY_USAGE_BAR_APPLY__?.(state.config); } catch {}
     refs.updateBanner.classList.toggle('show', shouldShow);
     if (!shouldShow) {
       refs.updateBanner.innerHTML = '';
@@ -2960,7 +3346,7 @@
   }
 
   function renderGrid() {
-    if (!refs.bodyArea || state.activeTab === 'splash') return;
+    if (!refs.bodyArea || state.activeTab === 'splash' || state.activeTab === 'usage') return;
     const isSceneTab = state.activeTab === 'scene';
     const isHiddenTab = state.activeTab === 'hidden';
     const eligibleItems = (isHiddenTab ? state.hiddenWallpapers : state.wallpapers).filter(allowedByContentFilter);
@@ -3236,6 +3622,341 @@
       frag.appendChild(empty);
     }
     refs.bodyArea.replaceChildren(frag);
+  }
+
+  function saveUsageBarPatch(subPatch, immediate = true) {
+    const cur = { ...DEFAULT_USAGE_BAR, ...(state.config.usageBar || {}) };
+    return savePatch({ usageBar: { ...cur, ...subPatch } }, immediate);
+  }
+
+  function syncUsageTabFastPoll(snap) {
+    const depSt = snap?.quota?.depStatus || 'installed';
+    const authSt = snap?.quota?.authStatus || 'ok';
+    const needFast = state.panelOpen && state.activeTab === 'usage' && !disposed &&
+      (depSt === 'installing' || authSt === 'waiting' || authSt === 'syncing');
+    if (needFast && !usageTabPollTimer) {
+      usageTabPollTimer = setInterval(() => {
+        if (disposed || !state.panelOpen || state.activeTab !== 'usage') {
+          clearInterval(usageTabPollTimer);
+          usageTabPollTimer = null;
+          return;
+        }
+        loadUsageStatus(false);
+      }, 1500);
+    } else if (!needFast && usageTabPollTimer) {
+      clearInterval(usageTabPollTimer);
+      usageTabPollTimer = null;
+    }
+  }
+
+  async function loadUsageStatus(forceQuota = false) {
+    if (state.usageStatus.loading && !forceQuota) return;
+    state.usageStatus = { ...state.usageStatus, loading: true };
+    if (state.activeTab === 'usage') renderUsageTab();
+    try {
+      const res = await fetch(`${SERVER_URL}/api/usage/snapshot`, {
+        method: 'POST',
+        headers: apiHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ forceQuota: Boolean(forceQuota), reprobeDep: true, includeContext: true }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (!disposed && data && data.snapshot) {
+          state.usageStatus = { ...state.usageStatus, loaded: true, loading: false, snapshot: data.snapshot };
+          syncUsageTabFastPoll(data.snapshot);
+          if (state.activeTab === 'usage') renderUsageTab();
+          return;
+        }
+      }
+    } catch {}
+    if (!disposed) {
+      state.usageStatus = { ...state.usageStatus, loaded: true, loading: false };
+      if (state.activeTab === 'usage') renderUsageTab();
+    }
+  }
+
+  async function invokeUsagePanelAction(endpoint) {
+    state.usageStatus = { ...state.usageStatus, loading: true };
+    renderUsageTab();
+    try {
+      const res = await fetch(`${SERVER_URL}${endpoint}`, {
+        method: 'POST',
+        headers: apiHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (!disposed && data && data.snapshot) {
+          state.usageStatus = { ...state.usageStatus, loaded: true, loading: false, snapshot: data.snapshot };
+          syncUsageTabFastPoll(data.snapshot);
+          renderUsageTab();
+          return;
+        }
+      }
+    } catch {}
+    if (!disposed) {
+      state.usageStatus = { ...state.usageStatus, loading: false };
+      renderUsageTab();
+    }
+  }
+
+  function renderUsageTab() {
+    if (!refs.bodyArea || state.activeTab !== 'usage') return;
+    const ub = { ...DEFAULT_USAGE_BAR, ...(state.config.usageBar || {}) };
+    const snap = state.usageStatus.snapshot;
+    const quota = snap?.quota || null;
+    const depStatus = quota?.depStatus || (state.usageStatus.loaded ? 'installed' : 'checking');
+    const authStatus = quota?.authStatus || 'ok';
+    const depVer = quota?.depVersion ? `v${quota.depVersion}` : '';
+    const installCmd = quota?.installCmd || 'irm https://antigravity.google/cli/install.ps1 | iex';
+
+    const box = document.createElement('div');
+    box.className = 'splash-box';
+
+    // Card 1: Master switch & visual style
+    const styleCard = document.createElement('div');
+    styleCard.className = 'splash-card';
+    const curStyle = (ub.style === 'transparent' || ub.style === 'minimal') ? 'transparent' : 'glass';
+    const stylesMeta = [
+      { key: 'glass', name: '磨砂玻璃', desc: '全宽纤薄全圆角雾面玻璃，悬停柔和微暗' },
+      { key: 'transparent', name: '全透明', desc: '平时纯字融入壁纸，悬停渐现微暗磨砂' },
+    ];
+    styleCard.innerHTML = `
+      <div class="row-between">
+        <span>启用输入框上方状态条</span>
+        <button class="switch ${ub.enabled ? 'on' : ''}" id="ubMasterSwitch" type="button" role="switch" aria-checked="${ub.enabled ? 'true' : 'false'}" aria-label="启用或关闭状态条"></button>
+      </div>
+      <div class="row-between">
+        <span>隐藏右下角悬浮壁纸按钮（由浮窗进入面板）</span>
+        <button class="switch ${ub.hideFloatingButton ? 'on' : ''}" id="ubHideTriggerSwitch" type="button" role="switch" aria-checked="${ub.hideFloatingButton ? 'true' : 'false'}" aria-label="隐藏或显示右下角悬浮壁纸按钮"></button>
+      </div>
+      <div class="sub-note">
+        与输入框共享雾面磨砂材质并避让官方节日特效；关闭状态条或离开对话页时右下角按钮会自动恢复。
+      </div>
+      <div class="ub-style-grid" id="ubStyleGrid">
+        ${stylesMeta.map((s) => `
+          <button class="ub-style-btn ${curStyle === s.key ? 'active' : ''}" data-style="${s.key}" type="button">
+            <span class="ub-style-name">${s.name}</span>
+            <span class="ub-style-desc">${s.desc}</span>
+          </button>
+        `).join('')}
+      </div>
+    `;
+    box.appendChild(styleCard);
+
+    // Card 2: Customizable content toggles
+    const contentCard = document.createElement('div');
+    contentCard.className = 'splash-card';
+    const contextChips = [
+      { key: 'showContext', label: '对话上下文余量' },
+      { key: 'showContextTokens', label: '已用 Token 数值' },
+      { key: 'showCacheHit', label: '缓存命中率' },
+      { key: 'showContextWarning', label: '超线建议提醒' },
+      { key: 'showModelName', label: '当前模型名称' },
+    ];
+    const quotaChips = [
+      { key: 'showGemini', label: 'Gemini 额度' },
+      { key: 'showClaude', label: 'Claude 额度' },
+      { key: 'showFiveHour', label: '5h 滚动限额' },
+      { key: 'showWeekly', label: '周限额' },
+      { key: 'showCountdown', label: '重置倒计时' },
+    ];
+    contentCard.innerHTML = `
+      <div class="row-between">
+        <span>状态条显示内容</span>
+        <span class="sub-note">自动跟随当前对话模型</span>
+      </div>
+      <div class="ub-group-label">上下文与会话信息（纯本地实时解析，无需外部依赖）</div>
+      <div class="ub-chip-grid" id="ubCtxChips">
+        ${contextChips.map((c) => `
+          <button class="ub-chip ${ub[c.key] ? 'on' : ''}" data-ubkey="${c.key}" type="button" aria-pressed="${ub[c.key] ? 'true' : 'false'}">
+            <span class="ub-chip-dot"></span><span>${c.label}</span>
+          </button>
+        `).join('')}
+      </div>
+      <div class="ub-group-label">官方账号额度（支持按个人常用模型自由开关）</div>
+      <div class="ub-chip-grid" id="ubQuotaChips">
+        ${quotaChips.map((c) => `
+          <button class="ub-chip ${ub[c.key] ? 'on' : ''}" data-ubkey="${c.key}" type="button" aria-pressed="${ub[c.key] ? 'true' : 'false'}">
+            <span class="ub-chip-dot"></span><span>${c.label}</span>
+          </button>
+        `).join('')}
+      </div>
+    `;
+    box.appendChild(contentCard);
+
+    // Card 2b: Custom Context Window Total & Warning Threshold
+    const ctxCfgCard = document.createElement('div');
+    ctxCfgCard.className = 'splash-card';
+    const limitK = Number(ub.contextLimitK || 0);
+    const warnAtK = Number(ub.contextWarnAtK || 300);
+    const effectiveLimitLabel = limitK === 0 ? '自动（Gemini 512K / Claude 200K）' : (limitK >= 1000 ? `${(limitK / 1000).toFixed(limitK % 1000 === 0 ? 0 : 2)}M` : `${limitK}K`);
+    const sliderLimitVal = limitK > 0 ? limitK : 512;
+    const limitPresets = [
+      { val: 0, label: '自动' },
+      { val: 200, label: '200K' },
+      { val: 512, label: '512K' },
+      { val: 1000, label: '1M' },
+    ];
+    ctxCfgCard.innerHTML = `
+      <div class="row-between">
+        <span>上下文总量上限</span>
+        <div class="pill-group" id="ubLimitPills">
+          ${limitPresets.map((p) => `
+            <button class="pill-btn ${limitK === p.val ? 'active' : ''}" data-limitk="${p.val}" type="button">${p.label}</button>
+          `).join('')}
+        </div>
+      </div>
+      <div class="slider-item">
+        <div class="slider-label"><span>自定义总量（拖动即设为固定值）</span><span id="ubLimitVal">${escapeHtml(effectiveLimitLabel)}</span></div>
+        <input id="ubRngLimit" type="range" min="128" max="1024" step="32" value="${Math.min(1024, Math.max(128, sliderLimitVal))}" />
+      </div>
+      <div class="slider-item" style="opacity: ${ub.showContextWarning ? '1' : '0.5'}; transition: opacity 0.15s ease;">
+        <div class="slider-label"><span>超线提醒阈值（${ub.showContextWarning ? '已开启提醒' : '已在上方关闭提醒'}）</span><span id="ubWarnVal">${warnAtK}K</span></div>
+        <input id="ubRngWarn" type="range" min="50" max="900" step="10" value="${Math.min(900, Math.max(50, warnAtK))}" />
+      </div>
+    `;
+    box.appendChild(ctxCfgCard);
+
+    // Card 3: agy CLI Dependency & Auth Guidance
+    const depCard = document.createElement('div');
+    depCard.className = 'splash-card';
+    let pillHtml = '<span class="ub-status-pill info">正在检测…</span>';
+    let descHtml = '正在检查本机 Antigravity CLI (<code>agy</code>) 依赖与授权状态…';
+    let actionsHtml = '';
+
+    if (depStatus === 'installing') {
+      pillHtml = '<span class="ub-status-pill info">正在安装…</span>';
+      descHtml = '正在从 <code>antigravity.google</code> 下载安装官方 <code>agy</code> CLI（免管理员，约 20~60 秒），完成后将自动启用额度检测…';
+    } else if (depStatus === 'missing' || depStatus === 'install_failed') {
+      pillHtml = `<span class="ub-status-pill warn">${depStatus === 'install_failed' ? '安装未完成' : '未安装 agy'}</span>`;
+      const errExtra = depStatus === 'install_failed' && quota?.depError ? `（原因：${escapeHtml(quota.depError)}）` : '';
+      descHtml = `官方账号额度检测需要安装官方 <strong>Antigravity CLI (<code>agy</code>)</strong>${errExtra}。未安装时「对话上下文」仍可正常使用；点击下方可一键自动安装到当前用户目录，或复制命令到 PowerShell 运行。`;
+      actionsHtml = `
+        <div class="btn-row">
+          <button class="primary-btn" id="ubInstallAgyBtn" type="button">${depStatus === 'install_failed' ? '重试一键安装 agy' : '一键安装 agy CLI'}</button>
+          <button class="icon-btn" id="ubCopyCmdBtn" type="button">${state.usageStatus.copied ? '已复制命令' : '复制安装命令'}</button>
+          <button class="icon-btn" id="ubRecheckBtn" type="button">重新检测</button>
+        </div>
+      `;
+    } else if (depStatus === 'installed') {
+      if (authStatus === 'waiting') {
+        pillHtml = '<span class="ub-status-pill info">等待浏览器授权</span>';
+        descHtml = `已安装 <code>agy ${escapeHtml(depVer)}</code>。请在弹出的浏览器页面完成 Google 登录授权。`;
+        actionsHtml = `<div class="btn-row"><button class="icon-btn" id="ubCancelAuthBtn" type="button">取消等待</button></div>`;
+      } else if (authStatus === 'required') {
+        pillHtml = '<span class="ub-status-pill warn">需登录授权</span>';
+        descHtml = `已检测到 <code>agy ${escapeHtml(depVer)}</code>，但尚未登录或授权已过期。点击下方在浏览器完成一次授权即可同步 Gemini / Claude 额度。`;
+        actionsHtml = `
+          <div class="btn-row">
+            <button class="primary-btn" id="ubLoginAgyBtn" type="button">一键拉起浏览器授权</button>
+            <button class="icon-btn" id="ubRecheckBtn" type="button">重新检测</button>
+          </div>
+        `;
+      } else {
+        pillHtml = `<span class="ub-status-pill">已就绪 ${escapeHtml(depVer)}</span>`;
+        descHtml = `官方 <code>agy</code> CLI 依赖与账号授权正常，后台仅在需要时按对话轮次轻量同步额度。`;
+        actionsHtml = `
+          <div class="btn-row">
+            <button class="icon-btn" id="ubRefreshQuotaBtn" type="button" ${state.usageStatus.loading ? 'disabled' : ''}>${state.usageStatus.loading ? '同步中…' : '立即同步额度'}</button>
+          </div>
+        `;
+      }
+    }
+
+    depCard.innerHTML = `
+      <div class="row-between">
+        <span>额度检测依赖（agy CLI）</span>
+        ${pillHtml}
+      </div>
+      <div class="sub-note">${descHtml}</div>
+      ${actionsHtml}
+    `;
+    box.appendChild(depCard);
+
+    refs.bodyArea.replaceChildren(box);
+
+    shadow.getElementById('ubMasterSwitch')?.addEventListener('click', () => {
+      saveUsageBarPatch({ enabled: !ub.enabled }, true);
+    });
+    shadow.getElementById('ubHideTriggerSwitch')?.addEventListener('click', () => {
+      saveUsageBarPatch({ hideFloatingButton: !ub.hideFloatingButton }, true);
+    });
+    shadow.getElementById('ubStyleGrid')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-style]');
+      if (!btn) return;
+      saveUsageBarPatch({ style: btn.dataset.style }, true);
+    });
+    const onChipClick = (e) => {
+      const btn = e.target.closest('[data-ubkey]');
+      if (!btn) return;
+      const k = btn.dataset.ubkey;
+      saveUsageBarPatch({ [k]: !ub[k] }, true);
+    };
+    shadow.getElementById('ubCtxChips')?.addEventListener('click', onChipClick);
+    shadow.getElementById('ubQuotaChips')?.addEventListener('click', onChipClick);
+    shadow.getElementById('ubLimitPills')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-limitk]');
+      if (!btn) return;
+      saveUsageBarPatch({ contextLimitK: Number(btn.dataset.limitk) || 0 }, true);
+    });
+    const rngLimit = shadow.getElementById('ubRngLimit');
+    const lblLimit = shadow.getElementById('ubLimitVal');
+    if (rngLimit) {
+      rngLimit.addEventListener('input', () => {
+        const v = Number(rngLimit.value) || 512;
+        if (lblLimit) lblLimit.textContent = v >= 1000 ? `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 2)}M` : `${v}K`;
+        const cur = { ...DEFAULT_USAGE_BAR, ...(state.config.usageBar || {}), contextLimitK: v };
+        state.config = { ...state.config, usageBar: cur };
+        try { window.__AGY_USAGE_BAR_APPLY__?.(state.config); } catch {}
+      });
+      rngLimit.addEventListener('change', () => {
+        saveUsageBarPatch({ contextLimitK: Number(rngLimit.value) || 512 }, true);
+      });
+    }
+    const rngWarn = shadow.getElementById('ubRngWarn');
+    const lblWarn = shadow.getElementById('ubWarnVal');
+    if (rngWarn) {
+      rngWarn.addEventListener('input', () => {
+        const v = Number(rngWarn.value) || 300;
+        if (lblWarn) lblWarn.textContent = `${v}K`;
+        const cur = { ...DEFAULT_USAGE_BAR, ...(state.config.usageBar || {}), contextWarnAtK: v };
+        state.config = { ...state.config, usageBar: cur };
+        try { window.__AGY_USAGE_BAR_APPLY__?.(state.config); } catch {}
+      });
+      rngWarn.addEventListener('change', () => {
+        saveUsageBarPatch({ contextWarnAtK: Number(rngWarn.value) || 300 }, true);
+      });
+    }
+
+    shadow.getElementById('ubInstallAgyBtn')?.addEventListener('click', () => {
+      invokeUsagePanelAction('/api/usage/install-agy');
+    });
+    shadow.getElementById('ubLoginAgyBtn')?.addEventListener('click', () => {
+      invokeUsagePanelAction('/api/usage/login');
+    });
+    shadow.getElementById('ubCancelAuthBtn')?.addEventListener('click', () => {
+      invokeUsagePanelAction('/api/usage/cancel-login');
+    });
+    shadow.getElementById('ubRecheckBtn')?.addEventListener('click', () => {
+      loadUsageStatus(true);
+    });
+    shadow.getElementById('ubRefreshQuotaBtn')?.addEventListener('click', () => {
+      loadUsageStatus(true);
+    });
+    shadow.getElementById('ubCopyCmdBtn')?.addEventListener('click', async () => {
+      const ok = await copyUpdatePrompt(installCmd);
+      if (ok) {
+        state.usageStatus = { ...state.usageStatus, copied: true };
+        renderUsageTab();
+        setTimeout(() => {
+          if (!disposed) {
+            state.usageStatus = { ...state.usageStatus, copied: false };
+            if (state.activeTab === 'usage') renderUsageTab();
+          }
+        }, 2000);
+      }
+    });
   }
 
   function renderSplashTab() {

@@ -26,6 +26,11 @@ import {
   saveSceneRating,
 } from './lib/wallpaper-scanner.mjs';
 import { createUpdateChecker } from './lib/update-checker.mjs';
+import {
+  DEFAULT_USAGE_BAR_CONFIG,
+  sanitizeUsageBarConfig,
+  createUsageStatusBarService,
+} from './lib/usage-status-bar.mjs';
 
 if (typeof globalThis.WebSocket !== 'function') {
   console.error('antigravity-wallpaper requires Node.js 22+ (native WebSocket support).');
@@ -33,7 +38,8 @@ if (typeof globalThis.WebSocket !== 'function') {
 }
 
 const API_TOKEN = crypto.randomBytes(24).toString('hex');
-const INJECT_VERSION = 13;
+const INJECT_VERSION = 22;
+const USAGE_BAR_INJECT_VERSION = 10;
 const CLIENT_SESSION = crypto.randomUUID();
 
 const __filename = fileURLToPath(import.meta.url);
@@ -41,15 +47,20 @@ const __dirname = path.dirname(__filename);
 const APP_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
-    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.2.1';
+    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.3.0';
   } catch {
-    return '1.2.1';
+    return '1.3.0';
   }
 })();
 const updateChecker = createUpdateChecker({ currentVersion: APP_VERSION });
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
 const CLIENT_INJECT_PATH = path.join(__dirname, 'client-inject.js');
+const USAGE_BAR_INJECT_PATH = path.join(__dirname, 'usage-bar-inject.js');
+const usageBarService = createUsageStatusBarService({
+  installRoot: __dirname,
+  getUsageBarConfig: () => config?.usageBar,
+});
 const CUSTOM_DIR = path.join(__dirname, 'custom-wallpapers');
 const CUSTOM_THUMBS_DIR = path.join(CUSTOM_DIR, '.thumbs');
 const SPLASH_DIR = path.join(__dirname, 'splash');
@@ -110,11 +121,13 @@ async function cleanupOrphanTempFiles() {
       const name = entry.name;
       const isSceneTempDir = entry.isDirectory() && (name.startsWith('agy_scene_rec_') || name.startsWith('agy_pkg_ext_'));
       const isSceneStatus = entry.isFile() && name.startsWith('agy_scene_status_') && (name.endsWith('.json') || name.endsWith('.json.tmp'));
-      if (!isSceneTempDir && !isSceneStatus) continue;
+      const isUsageTemp = entry.isFile() && name.startsWith('agy-usage-') && (name.endsWith('.log') || name.endsWith('.txt') || name.endsWith('.vbs'));
+      if (!isSceneTempDir && !isSceneStatus && !isUsageTemp) continue;
       const full = path.join(tmpRoot, name);
       // Other installs and running recorders share the OS temp directory.
       const stat = await fsp.stat(full).catch(() => null);
-      if (!stat || Date.now() - stat.mtimeMs < 24 * 60 * 60 * 1000) continue;
+      const maxAgeMs = isUsageTemp ? 2 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+      if (!stat || Date.now() - stat.mtimeMs < maxAgeMs) continue;
       if (isSceneTempDir) {
         await fsp.rm(full, { recursive: true, force: true }).catch(() => {});
       } else {
@@ -169,6 +182,7 @@ const DEFAULT_CONFIG = {
   antigravityExe: '',
   checkUpdates: true,
   dismissedUpdateVersion: '',
+  usageBar: { ...DEFAULT_USAGE_BAR_CONFIG },
 };
 
 const ALLOWED_CONFIG_KEYS = new Set([
@@ -196,6 +210,7 @@ const ALLOWED_CONFIG_KEYS = new Set([
   'physicalBounds',
   'checkUpdates',
   'dismissedUpdateVersion',
+  'usageBar',
 ]);
 
 const SPLASH_VIDEO_EXTS = new Set(['.mp4', '.wmv', '.mov']);
@@ -313,6 +328,7 @@ function sanitizeConfig(cfg) {
   out.antigravityExe = typeof out.antigravityExe === 'string' ? out.antigravityExe.trim() : '';
   out.checkUpdates = out.checkUpdates === undefined ? true : Boolean(out.checkUpdates);
   out.dismissedUpdateVersion = typeof out.dismissedUpdateVersion === 'string' ? out.dismissedUpdateVersion.trim().slice(0, 40) : '';
+  out.usageBar = sanitizeUsageBarConfig(out.usageBar);
   out.cdpPort = Number.isInteger(Number(out.cdpPort)) ? Number(out.cdpPort) : 9222;
   out.serverPort = cliPort && Number.isInteger(cliPort) ? cliPort : (Number.isInteger(Number(out.serverPort)) ? Number(out.serverPort) : 17823);
   return out;
@@ -702,6 +718,7 @@ class CdpSession {
           rs: document.readyState,
           loaded: Boolean(window.__AGY_WP_LOADED__),
           ver: window.__AGY_WP_VERSION__ || 0,
+          ubVer: window.__AGY_USAGE_BAR_VER__ || 0,
           hasHost: Boolean(document.getElementById('agy-wp-host')),
           session: window.__AGY_WP_SESSION__,
           hasContent: ${this.ready ? 'true' : "Boolean(document.body?.innerText?.trim())"},
@@ -734,7 +751,9 @@ class CdpSession {
         this.ready = this.injected = false;
         return;
       }
-      if (!v.loaded || !v.hasHost || v.ver !== INJECT_VERSION || v.session !== CLIENT_SESSION) {
+      const needWp = !v.loaded || !v.hasHost || v.ver !== INJECT_VERSION || v.session !== CLIENT_SESSION;
+      const needUb = v.ubVer !== USAGE_BAR_INJECT_VERSION;
+      if (needWp) {
         this.ready = this.injected = false;
         await this.send('Page.enable');
         await this.send('Runtime.enable');
@@ -748,6 +767,34 @@ class CdpSession {
         }`;
         const result = await this.send('Runtime.evaluate', { expression: payload });
         if (result.exceptionDetails) throw new Error(result.exceptionDetails.text || 'Wallpaper UI initialization failed');
+      }
+      if (needWp || needUb) {
+        try {
+          if (!needWp) {
+            await this.send('Page.enable');
+            await this.send('Runtime.enable');
+            await this.send('Page.setBypassCSP', { enabled: true });
+          }
+          const usageBarSrc = await fsp.readFile(USAGE_BAR_INJECT_PATH, 'utf8');
+          const ubBoot = { serverUrl: `http://127.0.0.1:${config.serverPort}`, apiToken: API_TOKEN, session: CLIENT_SESSION, version: APP_VERSION, config };
+          const ubPayload = `if (window === window.top && location.href === ${JSON.stringify(this.url)}) {
+            if (!window.__AGY_WP_BOOTSTRAP__) window.__AGY_WP_BOOTSTRAP__ = ${JSON.stringify(ubBoot)};
+            else {
+              window.__AGY_WP_BOOTSTRAP__.serverUrl = ${JSON.stringify(ubBoot.serverUrl)};
+              window.__AGY_WP_BOOTSTRAP__.apiToken = ${JSON.stringify(API_TOKEN)};
+              window.__AGY_WP_BOOTSTRAP__.config = ${JSON.stringify(config)};
+            }
+            ${usageBarSrc}
+          }`;
+          const ubRes = await this.send('Runtime.evaluate', { expression: ubPayload });
+          if (ubRes.exceptionDetails) {
+            logError(`Usage status bar injection error: ${ubRes.exceptionDetails.text || 'unknown'}`);
+          }
+        } catch (ubErr) {
+          logError(`Usage status bar injection failed: ${ubErr.message}`);
+        }
+      }
+      if (needWp || needUb) {
         v = await this.probePage();
       }
 
@@ -789,7 +836,10 @@ class CdpSession {
     if (!this.injected || this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     try {
       await this.send('Runtime.evaluate', {
-        expression: `if (location.href === ${JSON.stringify(this.url)} && window.__AGY_WP_SESSION__ === ${JSON.stringify(CLIENT_SESSION)}) window.__AGY_WP_APPLY__?.(${JSON.stringify(nextCfg)})`,
+        expression: `if (location.href === ${JSON.stringify(this.url)} && window.__AGY_WP_SESSION__ === ${JSON.stringify(CLIENT_SESSION)}) {
+          window.__AGY_WP_APPLY__?.(${JSON.stringify(nextCfg)});
+          window.__AGY_USAGE_BAR_APPLY__?.(${JSON.stringify(nextCfg)});
+        }`,
         awaitPromise: false,
       });
     } catch {
@@ -1293,7 +1343,10 @@ const server = http.createServer(async (req, res) => {
       const prevWorkshopDir = config.workshopDir;
       const next = { ...config };
       for (const [k, v] of Object.entries(patch || {})) {
-        if (ALLOWED_CONFIG_KEYS.has(k)) {
+        if (!ALLOWED_CONFIG_KEYS.has(k)) continue;
+        if (k === 'usageBar' && v && typeof v === 'object' && !Array.isArray(v)) {
+          next.usageBar = { ...(config.usageBar || {}), ...v };
+        } else {
           next[k] = v;
         }
       }
@@ -1352,6 +1405,42 @@ const server = http.createServer(async (req, res) => {
       const force = reqUrl.searchParams.get('force') === '1';
       const info = await updateChecker.check({ enabled: config.checkUpdates !== false, force });
       return sendJson(res, 200, { ok: true, ...info });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/usage/snapshot') {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
+      const body = await readRequestBody(req);
+      const snapshot = await usageBarService.collectSnapshot(body || {});
+      return sendJson(res, 200, { ok: true, snapshot });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/usage/login') {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
+      const body = await readRequestBody(req);
+      const snapshot = await usageBarService.startInteractiveLogin(body || {});
+      return sendJson(res, 200, { ok: true, snapshot });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/usage/cancel-login') {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
+      const body = await readRequestBody(req);
+      const snapshot = await usageBarService.cancelInteractiveLogin(body || {});
+      return sendJson(res, 200, { ok: true, snapshot });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/usage/install-agy') {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
+      const body = await readRequestBody(req);
+      const snapshot = await usageBarService.startInstallAgy(body || {});
+      return sendJson(res, 200, { ok: true, snapshot });
     }
 
     if (req.method === 'GET' && pathname === '/api/guard') {
@@ -1625,6 +1714,7 @@ function shutdown() {
   if (sceneJob && sceneJob.active) {
     cancelSceneRecord().catch(() => {});
   }
+  try { usageBarService.dispose(); } catch {}
   for (const s of attachedTargets.values()) {
     try { s.ws && s.ws.close(); } catch {}
   }

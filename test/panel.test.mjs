@@ -86,6 +86,10 @@ async function exercisePanel() {
     await wait(60);
     check(shadow.getElementById('guardEnable')?.getAttribute('aria-checked') === 'true' && window.fixtureGuardEnabled === true, 'guard switch enables via /api/guard');
 
+    surface.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }));
+    await wait(40);
+    check(!shadow.getElementById('panel').classList.contains('open'), 'clicking outside panel dismisses panel automatically');
+
     window.__AGY_WP_BOOTSTRAP__ = { ...window.__AGY_WP_BOOTSTRAP__, apiToken: 'fixture-b', session: 'session-b' };
     const script = document.createElement('script');
     script.src = 'client-inject.js';

@@ -2,7 +2,7 @@
 
 # Antigravity Wallpaper
 
-**Non-invasive dynamic wallpaper, Wallpaper Engine Scene & Time-of-Day converter, adaptive Light & Dark frosted-glass UI, and optional DIY parallel splash companion for Antigravity (Windows).**
+**Non-invasive dynamic wallpaper, Wallpaper Engine Scene & Time-of-Day converter, adaptive Light & Dark frosted-glass UI, live context & multi-model quota status bar, and optional DIY parallel splash companion for Antigravity (Windows).**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows)](#requirements)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022.0-339933?style=flat-square&logo=node.js)](#requirements)
@@ -75,6 +75,7 @@ Most IDE/app wallpaper tools only support static images or plain `.mp4` videos a
 | **Local Custom Wallpapers** | Drop `.mp4`, `.webm`, `.mov`, `.m4v`, `.gif`, `.png`, `.jpg`, `.jpeg`, `.webp` directly into `custom-wallpapers/` and apply immediately with HTTP Range streaming. |
 | **Smart Wallpaper Engine Integration** | Scans **all** Steam libraries across drives (modern & legacy `libraryfolders.vdf`), **defaults to the currently logged-in Steam account's subscriptions** (`appworkshop_431960.acf` + automatic rescue of frequently used shared wallpapers from WE `config.json`), filters unsubscribed orphans & broken folders, and includes a dedicated **Hidden** tab for per-wallpaper restore + built-in 18+ filtering. |
 | **Scene Wallpaper Conversion & Time-of-Day** | One-click conversion of Wallpaper Engine **Scene** wallpapers into seamless looping `.mp4` (using `wallpaper64.exe` + FFmpeg), including automatic multi-slot **Morning / Day / Dusk / Night** extraction, real-time time-of-day switching, safe cancel confirmation, and zero-residue temp cleanup. |
+| **Adaptive Glass Context & Quota Status Bar** | Full-width slim full-pill (`9999px`) status bar in **Frosted Glass / Transparent** styles that harmonizes seamlessly with the composer (preserving official holiday effects without occlusion, auto-adapting across Light/Dark themes and wallpapers, and unifying panel entry inside the hover popover while auto-hiding the redundant corner button). Includes a master toggle plus per-metric switches for **Context Window, Token Count, Cache Hit Rate, Model Badge, and Gemini / Claude 5h & Weekly Quotas**, with built-in `agy` CLI detection, one-click auto-install, and browser OAuth refresh. |
 | **Optional DIY Parallel Splash Screen** | Disabled by default so new users get zero surprise popups. Turn it on anytime in the **Splash** tab to play your own `.mp4 / .wmv / .mov` video (or the built-in minimalist sparkle animation) in parallel while Antigravity cold-starts, with multi-monitor DWM 1:1 window tracking. |
 
 ---
@@ -101,6 +102,7 @@ Desktop / Start Menu Shortcut
 - **Runtime**: [Node.js](https://nodejs.org/) **22.0+** (required for built-in global `WebSocket`; auto-detects standard installs as well as nvm / Volta / Scoop)
 - **Host App**: Antigravity installed locally (auto-detected from `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe` and standard paths)
 - **Optional**:
+  - **Antigravity CLI (`agy`)**: only needed if you want official **Gemini / Claude account quota** percentages on the status bar (**local context window & cache tracking works out of the box without `agy`**). Can be installed in one click inside the panel's **Status Bar** tab or via `irm https://antigravity.google/cli/install.ps1 | iex`
   - Steam **Wallpaper Engine** (only needed if you want to browse your Workshop wallpapers)
   - **FFmpeg** (and **Python 3** for native `.pkg` multi-time-slot extraction) — only needed if you want to convert interactive **Scene** wallpapers into looping `.mp4`
 
@@ -187,6 +189,12 @@ Double-click **`restore-shortcut.vbs`** or run `powershell -ExecutionPolicy Bypa
 
 ## Usage Tips
 
+### Adaptive Glass Context & Quota Status Bar (New in `v1.3`)
+A slim `24px` full-pill status bar integrates directly above the composer in Antigravity's native host font and frosted-glass aesthetic. Hover for a unified translucent detail popover and click **Display Settings** to open the control panel (click anywhere outside the panel to dismiss):
+- **Styles & Clean Workspace**: Switch live between **Frosted Glass** and **Transparent** styles without occluding official holiday overlays (such as snowfall). Automatically hides the redundant bottom-right corner button while mounted and restores it whenever the status bar is turned off.
+- **Real-Time Local Context Monitoring (Zero Extra Dependencies)**: Incrementally parses local `transcript.jsonl` to track exact live token usage, remaining percentage, and cache hit rate. Customize the context window limit (`Auto: Gemini 512K / Claude 200K`, `200K`, `512K`, `1M`, or custom slider), warning threshold (`50K–900K`), and warning toggle live in the panel.
+- **Official Account Quotas (Gemini / Claude)**: Displays official Gemini & Claude icons and automatically follows the active model on a crisp single line. Powered by the optional official Antigravity CLI (`agy`) with built-in one-click installation and browser OAuth refresh right inside the panel.
+
 ### Adding Local Wallpapers
 Open the floating panel → **Custom** tab → click **Folder** (or open `custom-wallpapers/`), drop any video/GIF/image inside, then click **Refresh**.
 
@@ -214,6 +222,7 @@ The sensitive-content filter also covers converted Scenes and their thumbnails. 
 - `workshopDir`: custom Steam Workshop `431960` folder path (leave empty for auto-detection across all Steam libraries)
 - `cdpPort` / `serverPort`: customize local ports if `9222` or `17823` conflicts with another tool
 - `checkUpdates`: `true` (default) to silently check GitHub Releases for newer versions and show a dismissible banner inside the panel; set `false` to disable completely
+- `usageBar`: full status bar configuration (`enabled`, `style`: `glass` | `transparent`, `hideFloatingButton`, per-metric toggles, `contextLimitK` with `0` for auto, and `contextWarnAtK`)
 
 ---
 
@@ -238,7 +247,8 @@ antigravity-wallpaper/
 ├── ui-dialog.ps1            # Clean minimalist white WPF dialog helper
 ├── server.mjs               # Local HTTP media/API server + CDP hot-injector + watchdog
 ├── client-inject.js         # Shadow DOM floating panel + adaptive Light & Dark glass theme engine
-├── lib/                     # Core modules: security.mjs, steam-vdf.mjs, wallpaper-scanner.mjs
+├── usage-bar-inject.js      # Adaptive frosted-glass context & account quota status bar
+├── lib/                     # Core modules: security, steam-vdf, wallpaper-scanner, usage-status-bar
 ├── test/                    # Zero-dependency Node.js unit tests (`npm test`)
 ├── splash.ps1               # Optional WPF parallel splash screen (Per-Monitor DPI v2)
 ├── record-scene.ps1         # Optional Wallpaper Engine Scene -> seamless MP4 / time-slot recorder

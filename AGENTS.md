@@ -55,8 +55,12 @@ npm --prefix $installDir run check
 ```
 Do **not** run `npm start` or `launch.vbs`.
 
-### Step 7: Optional FFmpeg Note (Do Not Block Install)
-Only mention or install FFmpeg (`winget install Gyan.FFmpeg`) if the user specifically asks for Steam Wallpaper Engine **Scene** wallpaper conversion. Regular video/web/image wallpapers and frosted-glass UI work without FFmpeg.
+### Step 7: Optional Dependencies Note (Do Not Block Install)
+- **Antigravity CLI (`agy`)** *(optional, for official Gemini / Claude quota percentages in the Usage Status Bar)*:
+  - Check whether `%LOCALAPPDATA%\agy\bin\agy.exe` or `agy` on `PATH` exists.
+  - Note: Context window token/cache monitoring works 100% locally without `agy`. If `agy` is missing, let the user know they can click **"一键安装 agy CLI"** directly inside the floating wallpaper panel's **状态条 (Status Bar)** tab (or run `irm https://antigravity.google/cli/install.ps1 | iex` in PowerShell). If the user explicitly asks for quota tracking during installation, you may run `irm https://antigravity.google/cli/install.ps1 | iex` for them.
+- **FFmpeg** *(optional, for Wallpaper Engine Scene recording only)*:
+  - Only mention or install FFmpeg (`winget install Gyan.FFmpeg`) if the user specifically asks for Steam Wallpaper Engine **Scene** wallpaper conversion. Regular video/web/image wallpapers, frosted-glass UI, and the usage status bar work without FFmpeg.
 
 ### Step 8: Tell the User to Restart Antigravity
 Report concisely:

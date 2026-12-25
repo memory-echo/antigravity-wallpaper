@@ -29,5 +29,22 @@
   "workshopDir": "",
   "antigravityExe": "",
   "checkUpdates": true,
-  "dismissedUpdateVersion": ""
+  "dismissedUpdateVersion": "",
+  "usageBar": {
+    "enabled": true,
+    "style": "glass",
+    "hideFloatingButton": true,
+    "showContext": true,
+    "showContextTokens": false,
+    "showCacheHit": false,
+    "showContextWarning": true,
+    "contextLimitK": 0,
+    "contextWarnAtK": 300,
+    "showGemini": true,
+    "showClaude": true,
+    "showFiveHour": true,
+    "showWeekly": true,
+    "showCountdown": true,
+    "showModelName": true
+  }
 }

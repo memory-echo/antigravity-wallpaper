@@ -1,0 +1,2214 @@
+// Antigravity Usage Status Bar (Slim Full-Width Frosted-Glass Pill - CDP Hot-Injected Client)
+(function () {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (window !== window.top) return;
+
+  const USAGE_BAR_VER = 10;
+  const existing = window.__AGY_USAGE_BAR_INST__;
+  if (existing && window.__AGY_USAGE_BAR_VER__ === USAGE_BAR_VER) {
+    if (window.__AGY_WP_BOOTSTRAP__?.config && typeof window.__AGY_USAGE_BAR_APPLY__ === 'function') {
+      window.__AGY_USAGE_BAR_APPLY__(window.__AGY_WP_BOOTSTRAP__.config);
+    }
+    if (typeof existing.onReconnect === 'function') {
+      existing.onReconnect();
+    }
+    return;
+  }
+  if (existing && typeof existing.destroy === 'function') {
+    try { existing.destroy(); } catch (_) {}
+  }
+
+  const HOST_ID = 'agy-usage-status-bar';
+  const RING_R = 5.3;
+  const RING_C = 2 * Math.PI * RING_R;
+
+  const DEFAULT_USAGE_BAR = {
+    enabled: true,
+    style: 'glass', // 'glass' (磨砂玻璃) | 'transparent' (全透明)
+    hideFloatingButton: true,
+    showContext: true,
+    showContextTokens: false,
+    showCacheHit: false,
+    showContextWarning: true,
+    contextLimitK: 0, // 0 = auto (Gemini 512K / Claude 200K)
+    contextWarnAtK: 300,
+    showGemini: true,
+    showClaude: true,
+    showFiveHour: true,
+    showWeekly: true,
+    showCountdown: true,
+    showModelName: true,
+  };
+
+  function normalizeUsageBarCfg(rawCfg) {
+    const root = rawCfg && typeof rawCfg === 'object' ? rawCfg : {};
+    const src = root.usageBar && typeof root.usageBar === 'object' ? root.usageBar : {};
+    const boolOr = (k) => (src[k] === undefined ? DEFAULT_USAGE_BAR[k] : Boolean(src[k]));
+    let rawStyle = src.style;
+    if (rawStyle === 'capsule' || rawStyle === 'island' || rawStyle === 'docked') rawStyle = 'glass';
+    if (rawStyle === 'minimal') rawStyle = 'transparent';
+    const style = rawStyle === 'transparent' ? 'transparent' : 'glass';
+    const rawLimit = Number(src.contextLimitK);
+    const contextLimitK = Number.isFinite(rawLimit)
+      ? (rawLimit <= 0 ? 0 : Math.min(2048, Math.max(64, Math.round(rawLimit))))
+      : DEFAULT_USAGE_BAR.contextLimitK;
+    const rawWarn = Number(src.contextWarnAtK);
+    const contextWarnAtK = Number.isFinite(rawWarn)
+      ? Math.min(1800, Math.max(50, Math.round(rawWarn)))
+      : DEFAULT_USAGE_BAR.contextWarnAtK;
+    return {
+      enabled: boolOr('enabled'),
+      style,
+      hideFloatingButton: boolOr('hideFloatingButton'),
+      showContext: boolOr('showContext'),
+      showContextTokens: boolOr('showContextTokens'),
+      showCacheHit: boolOr('showCacheHit'),
+      showContextWarning: boolOr('showContextWarning'),
+      contextLimitK,
+      contextWarnAtK,
+      showGemini: boolOr('showGemini'),
+      showClaude: boolOr('showClaude'),
+      showFiveHour: boolOr('showFiveHour'),
+      showWeekly: boolOr('showWeekly'),
+      showCountdown: boolOr('showCountdown'),
+      showModelName: boolOr('showModelName'),
+    };
+  }
+
+  function computeEffectiveContext(ac, ub) {
+    if (!ac) return null;
+    const defaultLimit = Number(ac.defaultContextLimit) || (ac.modelFamily === 'claude' ? 200000 : 512000);
+    const limit = ub.contextLimitK > 0 ? ub.contextLimitK * 1000 : defaultLimit;
+    const desiredWarn = ub.contextWarnAtK * 1000;
+    const recommendedLimit = desiredWarn < limit ? desiredWarn : Math.round(limit * 0.85);
+    const tokens = Number(ac.contextTokens || 0);
+    const usedPct = ac.isNewChat ? 0 : Math.min(100, Math.round((tokens / limit) * 1000) / 10);
+    const remainingPct = ac.isNewChat ? 100 : Math.max(0, Math.round((100 - usedPct) * 10) / 10);
+    const overRecommended = !ac.isNewChat && tokens >= recommendedLimit;
+    return {
+      ...ac,
+      contextLimit: limit,
+      recommendedLimit,
+      usedPct,
+      remainingPct,
+      overRecommended,
+    };
+  }
+
+  const initBootCfg = (window.__AGY_WP_BOOTSTRAP__ && window.__AGY_WP_BOOTSTRAP__.config) || {};
+
+  const state = {
+    disposed: false,
+    fullConfig: initBootCfg,
+    ubConfig: normalizeUsageBarCfg(initBootCfg),
+    snapshot: null,
+    inFlight: false,
+    pendingForce: false,
+    lastUrl: '',
+    lastHasMessages: false,
+    hovered: false,
+    pinned: false,
+    copiedCmd: false,
+    hoverOpenTimer: null,
+    hoverCloseTimer: null,
+    fastPollTimer: null,
+    pollTimer: null,
+    mountTimer: null,
+    observer: null,
+    rootAttrObserver: null,
+    host: null,
+    shadow: null,
+    refs: null,
+  };
+
+  async function callUsageApi(subpath, payload, timeoutMs) {
+    const boot = window.__AGY_WP_BOOTSTRAP__;
+    if (!boot || !boot.serverUrl || !boot.apiToken) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs || 32000);
+    try {
+      const resp = await fetch(boot.serverUrl + subpath, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Agy-Token': boot.apiToken,
+        },
+        body: JSON.stringify(payload || {}),
+        signal: controller.signal,
+      });
+      if (!resp.ok) return null;
+      return await resp.json();
+    } catch (_) {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function fmtTokens(n) {
+    const val = Number(n || 0);
+    if (val >= 1000000) return (val / 1000000).toFixed(2) + 'M';
+    if (val >= 1000) return (val / 1000).toFixed(1) + 'K';
+    return String(val);
+  }
+
+  function fmtTime(ms) {
+    if (!ms) return '--:--:--';
+    const d = new Date(ms);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const ss = String(d.getSeconds()).padStart(2, '0');
+    return hh + ':' + mm + ':' + ss;
+  }
+
+  function fmtCountdownCompact(resetMs) {
+    if (!resetMs) return '';
+    const diff = resetMs - Date.now();
+    if (diff <= 0) return '0m';
+    const mins = Math.floor(diff / 60000);
+    const days = Math.floor(mins / 1440);
+    const hours = Math.floor((mins % 1440) / 60);
+    const remMins = mins % 60;
+    if (days > 0) return days + 'd' + hours + 'h';
+    if (hours > 0) return hours + 'h' + remMins + 'm';
+    return Math.max(1, remMins) + 'm';
+  }
+
+  function fmtCountdownFull(resetMs) {
+    if (!resetMs) return '满额待激活';
+    const diff = resetMs - Date.now();
+    if (diff <= 0) return '即将重置';
+    const mins = Math.floor(diff / 60000);
+    const days = Math.floor(mins / 1440);
+    const hours = Math.floor((mins % 1440) / 60);
+    const remMins = mins % 60;
+    if (days > 0) return days + '天' + hours + '小时后重置';
+    if (hours > 0) return hours + '小时' + remMins + '分后重置';
+    return Math.max(1, remMins) + '分钟后重置';
+  }
+
+  function parseRgba(bg) {
+    if (!bg || bg === 'transparent') return null;
+    const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/.exec(bg.trim());
+    if (!m) return null;
+    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) };
+  }
+
+  function detectDarkTheme() {
+    try {
+      const root = document.documentElement;
+      if (root.classList.contains('agy-wp-theme-dark')) return true;
+      if (root.classList.contains('agy-wp-theme-light')) return false;
+
+      const mode = state.fullConfig && state.fullConfig.themeMode;
+      if (mode === 'dark') return true;
+      if (mode === 'light') return false;
+
+      const probeNodes = [root, document.body, document.querySelector('#root'), document.querySelector('.agy-shell')].filter(Boolean);
+      for (const el of probeNodes) {
+        const dt = String(el.getAttribute('data-theme') || el.getAttribute('data-color-mode') || '').trim().toLowerCase();
+        if (dt === 'dark') return true;
+        if (dt === 'light') return false;
+        if (el.classList) {
+          for (const tk of el.classList) {
+            const lw = tk.toLowerCase();
+            if (lw === 'dark' || lw === 'theme-dark' || lw === 'vscode-dark' || lw === 'dark-theme') return true;
+            if (lw === 'light' || lw === 'theme-light' || lw === 'vscode-light' || lw === 'light-theme') return false;
+          }
+        }
+      }
+
+      const textHost = document.querySelector('#root') || document.body;
+      if (textHost) {
+        const fg = parseRgba(getComputedStyle(textHost).color);
+        if (fg && fg.a > 0.4) {
+          const lum = 0.299 * fg.r + 0.587 * fg.g + 0.114 * fg.b;
+          if (lum >= 155) return true;
+          if (lum <= 115) return false;
+        }
+      }
+    } catch (_) {}
+    return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+
+  function detectHostFontFamily() {
+    try {
+      const target = document.querySelector('#root') || document.body;
+      if (target) {
+        const ff = getComputedStyle(target).fontFamily;
+        if (ff && ff.trim()) return ff.trim();
+      }
+    } catch (_) {}
+    return '"Google Sans Flex", "Google Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  }
+
+  function detectWallpaperActive() {
+    try {
+      return document.documentElement.classList.contains('agy-wp-active');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function toneForRemaining(pct, isContext) {
+    if (pct === null || pct === undefined || !Number.isFinite(pct)) return 'muted';
+    if (pct <= 15) return 'danger';
+    if (pct <= (isContext ? 28 : 35)) return 'warn';
+    return isContext ? 'accent' : 'ok';
+  }
+
+  const OFFICIAL_GEMINI_ICON_URL = 'https://www.gstatic.com/antigravity/logos/gemini-model-icon.png';
+
+  function createFallbackGeminiSvg() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('class', 'brand-ico is-gemini');
+    const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+    const grad = document.createElementNS('http://www.w3.org/2000/svg', 'linearGradient');
+    const gid = 'agy-gem-grad-' + Math.random().toString(36).slice(2, 7);
+    grad.setAttribute('id', gid);
+    grad.setAttribute('x1', '0%');
+    grad.setAttribute('y1', '0%');
+    grad.setAttribute('x2', '100%');
+    grad.setAttribute('y2', '100%');
+    for (const [off, col] of [['0%', '#4285F4'], ['35%', '#34A853'], ['68%', '#FBBC05'], ['100%', '#EA4335']]) {
+      const stop = document.createElementNS('http://www.w3.org/2000/svg', 'stop');
+      stop.setAttribute('offset', off);
+      stop.setAttribute('stop-color', col);
+      grad.appendChild(stop);
+    }
+    defs.appendChild(grad);
+    svg.appendChild(defs);
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M8 1C8.4 4.95 11.05 7.6 15 8C11.05 8.4 8.4 11.05 8 15C7.6 11.05 4.95 8.4 1 8C4.95 7.6 7.6 4.95 8 1Z');
+    path.setAttribute('fill', `url(#${gid})`);
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function createBrandIconSvg(kind) {
+    if (kind === 'gemini') {
+      const img = document.createElement('img');
+      img.src = OFFICIAL_GEMINI_ICON_URL;
+      img.alt = '';
+      img.width = 14;
+      img.height = 14;
+      img.draggable = false;
+      img.referrerPolicy = 'no-referrer';
+      img.className = 'brand-ico brand-img';
+      img.addEventListener('error', () => {
+        if (img.parentNode) {
+          img.parentNode.replaceChild(createFallbackGeminiSvg(), img);
+        }
+      }, { once: true });
+      return img;
+    }
+    // Official Anthropic Claude terracotta starburst mark (#D97757)
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('class', 'brand-ico is-claude');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute(
+      'd',
+      'M17.304 3.541h-3.672l6.696 16.918H24Zm-10.608 0L0 20.459h3.744l1.37-3.553h7.005l1.369 3.553h3.744L10.536 3.541Zm-.371 10.223L8.616 7.82l2.291 5.945Z'
+    );
+    // Use official Claude 12-ray sunburst emblem for instant visual recognition
+    path.setAttribute(
+      'd',
+      'M12 1.8l1.2 6.3 4.3-4.7-2.6 5.9 6.2-1.8-5.1 3.9 6.2 1.9-6.3.9 4.7 4.4-5.9-2.6 1.8 6.2-3.9-5.1-1.9 6.2-.9-6.3-4.4 4.7 2.6-5.9-6.2 1.8 5.1-3.9-6.2-1.9 6.3-.9-4.7-4.4 5.9 2.6-1.8-6.2 3.9 5.1z'
+    );
+    path.setAttribute('fill', '#D97757');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function createRingSvg(pct, tone) {
+    const valid = typeof pct === 'number' && Number.isFinite(pct);
+    const clamped = valid ? Math.max(0, Math.min(100, pct)) : 0;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('class', 'ring tone-' + tone);
+
+    const track = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    track.setAttribute('cx', '8');
+    track.setAttribute('cy', '8');
+    track.setAttribute('r', String(RING_R));
+    track.setAttribute('class', 'ring-track');
+
+    const fill = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    fill.setAttribute('cx', '8');
+    fill.setAttribute('cy', '8');
+    fill.setAttribute('r', String(RING_R));
+    fill.setAttribute('class', 'ring-fill');
+    fill.setAttribute('stroke-dasharray', RING_C.toFixed(3));
+    fill.setAttribute('stroke-dashoffset', (RING_C * (1 - clamped / 100)).toFixed(3));
+
+    svg.appendChild(track);
+    svg.appendChild(fill);
+    return svg;
+  }
+
+  async function copyTextSafe(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function syncPopoverVisibility() {
+    if (!state.refs) return;
+    const open = state.hovered || state.pinned;
+    state.refs.popover.classList.toggle('is-visible', open);
+    state.refs.bar.classList.toggle('is-open', open);
+    state.refs.bar.classList.toggle('is-pinned', state.pinned);
+    state.refs.bar.setAttribute('aria-expanded', String(open));
+  }
+
+  function scheduleOpenPopover() {
+    if (state.hoverCloseTimer) {
+      clearTimeout(state.hoverCloseTimer);
+      state.hoverCloseTimer = null;
+    }
+    if (state.hovered || state.hoverOpenTimer) return;
+    state.hoverOpenTimer = setTimeout(() => {
+      state.hoverOpenTimer = null;
+      state.hovered = true;
+      syncPopoverVisibility();
+    }, 125);
+  }
+
+  function scheduleClosePopover() {
+    if (state.hoverOpenTimer) {
+      clearTimeout(state.hoverOpenTimer);
+      state.hoverOpenTimer = null;
+    }
+    if (state.hoverCloseTimer) clearTimeout(state.hoverCloseTimer);
+    state.hoverCloseTimer = setTimeout(() => {
+      state.hoverCloseTimer = null;
+      state.hovered = false;
+      syncPopoverVisibility();
+    }, 180);
+  }
+
+  function buildShadowUi(shadow) {
+    const style = document.createElement('style');
+    style.textContent = `
+      /* Keep z-index: auto on :host so .bar (z-index: 1) stays below official holiday snow (z-index: 2)
+         while .popover (z-index: 60) floats cleanly above everything when open! */
+      :host {
+        display: block;
+        position: relative;
+        z-index: auto;
+        width: 100%;
+        font-family: var(--ub-host-font, inherit);
+
+        /* Vanilla Light Antigravity Defaults */
+        --ub-text: #0f172a;
+        --ub-text-sub: #334155;
+        --ub-text-muted: #64748b;
+        --ub-text-halo: none;
+        --ub-bar-bg: rgba(15, 23, 42, 0.032);
+        --ub-bar-bg-hover: rgba(15, 23, 42, 0.075);
+        --ub-bar-border: rgba(15, 23, 42, 0.08);
+        --ub-bar-border-hover: rgba(15, 23, 42, 0.14);
+        --ub-bar-shadow: none;
+        --ub-bar-shadow-hover: 0 2px 10px rgba(15, 23, 42, 0.05);
+        --ub-specular: none;
+
+        /* Popover matches Wallpaper Control Panel 1:1 (Vanilla Light) */
+        --ub-pop-bg: rgba(255, 255, 255, 0.82);
+        --ub-pop-border: rgba(15, 23, 42, 0.09);
+        --ub-pop-shadow: 0 20px 50px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+        --ub-card-bg: rgba(255, 255, 255, 0.46);
+        --ub-card-border: rgba(15, 23, 42, 0.07);
+        --ub-btn-bg: rgba(255, 255, 255, 0.52);
+        --ub-btn-border: rgba(15, 23, 42, 0.09);
+        --ub-btn-hover: rgba(255, 255, 255, 0.80);
+        --ub-primary: #2563eb;
+        --ub-primary-hover: #1d4ed8;
+        --ub-sep: rgba(15, 23, 42, 0.13);
+        --ub-ring-track: rgba(15, 23, 42, 0.16);
+        --ub-focus: #2563eb;
+
+        /* Vivid readable status colors (Light) */
+        --ub-ok: #059669;
+        --ub-accent: #4f46e5;
+        --ub-warn: #ea580c;
+        --ub-danger: #e11d48;
+        --ub-muted: #94a3b8;
+        --ub-gemini-fg: #4f46e5;
+        --ub-claude-fg: #d97706;
+      }
+
+      /* Light Wallpaper Active: Sheer Misty Frosted Glass (Bar + Popover unified) */
+      :host([data-wp-active="1"]) {
+        --ub-text: rgba(15, 23, 42, 0.92);
+        --ub-text-sub: rgba(15, 23, 42, 0.72);
+        --ub-text-muted: rgba(15, 23, 42, 0.56);
+        --ub-text-halo: 0 0 9px rgba(255, 255, 255, 0.52);
+        --ub-bar-bg: rgba(var(--agy-surface-rgb, 255, 255, 255), 0.10);
+        --ub-bar-bg-hover: rgba(15, 23, 42, 0.085);
+        --ub-bar-border: rgba(255, 255, 255, 0.58);
+        --ub-bar-border-hover: rgba(255, 255, 255, 0.78);
+        --ub-bar-shadow: 0 4px 16px var(--agy-shadow-color, rgba(15, 23, 42, 0.05));
+        --ub-bar-shadow-hover: 0 6px 20px var(--agy-shadow-color, rgba(15, 23, 42, 0.09));
+        --ub-specular: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+        --ub-pop-bg: rgba(var(--agy-surface-rgb, 255, 255, 255), 0.30);
+        --ub-pop-border: rgba(255, 255, 255, 0.62);
+        --ub-pop-shadow: 0 20px 50px rgba(15, 23, 42, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.52);
+        --ub-card-bg: rgba(255, 255, 255, 0.20);
+        --ub-card-border: rgba(255, 255, 255, 0.42);
+        --ub-btn-bg: rgba(255, 255, 255, 0.28);
+        --ub-btn-border: rgba(255, 255, 255, 0.48);
+        --ub-btn-hover: rgba(255, 255, 255, 0.54);
+        --ub-sep: rgba(15, 23, 42, 0.16);
+        --ub-ring-track: rgba(15, 23, 42, 0.17);
+      }
+
+      /* Vanilla Dark Antigravity */
+      :host([data-theme="dark"]) {
+        --ub-text: #f8fafc;
+        --ub-text-sub: #cbd5e1;
+        --ub-text-muted: #94a3b8;
+        --ub-text-halo: none;
+        --ub-bar-bg: rgba(255, 255, 255, 0.045);
+        --ub-bar-bg-hover: rgba(255, 255, 255, 0.10);
+        --ub-bar-border: rgba(255, 255, 255, 0.11);
+        --ub-bar-border-hover: rgba(255, 255, 255, 0.20);
+        --ub-bar-shadow: none;
+        --ub-bar-shadow-hover: 0 4px 16px rgba(0, 0, 0, 0.24);
+        --ub-specular: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+
+        /* Popover matches Wallpaper Control Panel 1:1 (Vanilla Dark) */
+        --ub-pop-bg: rgba(15, 20, 32, 0.84);
+        --ub-pop-border: rgba(255, 255, 255, 0.13);
+        --ub-pop-shadow: 0 24px 60px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+        --ub-card-bg: rgba(255, 255, 255, 0.06);
+        --ub-card-border: rgba(255, 255, 255, 0.10);
+        --ub-btn-bg: rgba(255, 255, 255, 0.08);
+        --ub-btn-border: rgba(255, 255, 255, 0.12);
+        --ub-btn-hover: rgba(255, 255, 255, 0.16);
+        --ub-primary: #3b82f6;
+        --ub-primary-hover: #2563eb;
+        --ub-sep: rgba(255, 255, 255, 0.16);
+        --ub-ring-track: rgba(255, 255, 255, 0.20);
+        --ub-focus: #60a5fa;
+
+        /* Vivid readable status colors (Dark) */
+        --ub-ok: #34d399;
+        --ub-accent: #818cf8;
+        --ub-warn: #fbbf24;
+        --ub-danger: #fb7185;
+        --ub-muted: #94a3b8;
+        --ub-gemini-fg: #818cf8;
+        --ub-claude-fg: #fbbf24;
+      }
+
+      /* Dark Wallpaper Active: Sheer Obsidian Misty Glass (Bar + Popover unified) */
+      :host([data-theme="dark"][data-wp-active="1"]) {
+        --ub-text: rgba(248, 250, 252, 0.96);
+        --ub-text-sub: rgba(226, 232, 240, 0.80);
+        --ub-text-muted: rgba(203, 213, 225, 0.62);
+        --ub-text-halo: 0 1px 8px rgba(0, 0, 0, 0.58);
+        --ub-bar-bg: rgba(var(--agy-surface-rgb, 14, 18, 28), 0.20);
+        --ub-bar-bg-hover: rgba(255, 255, 255, 0.11);
+        --ub-bar-border: rgba(255, 255, 255, 0.17);
+        --ub-bar-border-hover: rgba(255, 255, 255, 0.28);
+        --ub-bar-shadow: 0 6px 20px var(--agy-shadow-color, rgba(0, 0, 0, 0.28));
+        --ub-bar-shadow-hover: 0 8px 24px var(--agy-shadow-color, rgba(0, 0, 0, 0.38));
+        --ub-specular: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+        --ub-pop-bg: rgba(var(--agy-surface-rgb, 14, 18, 28), 0.38);
+        --ub-pop-border: rgba(255, 255, 255, 0.16);
+        --ub-pop-shadow: 0 24px 60px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+        --ub-card-bg: rgba(255, 255, 255, 0.055);
+        --ub-card-border: rgba(255, 255, 255, 0.10);
+        --ub-btn-bg: rgba(255, 255, 255, 0.07);
+        --ub-btn-border: rgba(255, 255, 255, 0.13);
+        --ub-btn-hover: rgba(255, 255, 255, 0.15);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+      button, input, textarea, select {
+        font-family: inherit;
+      }
+
+      /* Crisp 2px breathing gap separating the slim status pill from the composer card */
+      .wrap {
+        position: relative;
+        width: 100%;
+        padding-bottom: 2px;
+      }
+
+      /* Full-width, 24px slim, true full-pill (9999px) frosted-glass bar */
+      .bar {
+        position: relative;
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        width: 100%;
+        height: 24px;
+        min-height: 24px;
+        padding: 0 12px;
+        border-radius: 9999px;
+        font-size: 11.4px;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+        cursor: pointer;
+        user-select: none;
+        color: var(--ub-text-sub);
+        text-shadow: var(--ub-text-halo);
+        background: var(--ub-bar-bg);
+        backdrop-filter: blur(var(--agy-blur, 14px)) saturate(1.3);
+        -webkit-backdrop-filter: blur(var(--agy-blur, 14px)) saturate(1.3);
+        border: 1px solid var(--ub-bar-border);
+        box-shadow: var(--ub-specular), var(--ub-bar-shadow);
+        transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+      }
+      .bar:hover,
+      .bar.is-open {
+        background: var(--ub-bar-bg-hover);
+        border-color: var(--ub-bar-border-hover);
+        box-shadow: var(--ub-specular), var(--ub-bar-shadow-hover);
+      }
+      .bar.is-pinned {
+        border-color: color-mix(in oklab, var(--ub-primary) 42%, var(--ub-bar-border-hover));
+      }
+      .bar:focus-visible {
+        outline: 2px solid var(--ub-focus);
+        outline-offset: 2px;
+      }
+
+      /* Transparent preset: invisible borderless idle, smoky frosted pill on hover */
+      :host([data-style="transparent"]) .bar {
+        background: transparent;
+        border-color: transparent;
+        box-shadow: none;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+      }
+      :host([data-style="transparent"]) .bar:hover,
+      :host([data-style="transparent"]) .bar.is-open {
+        background: var(--ub-bar-bg-hover);
+        border-color: var(--ub-bar-border);
+        box-shadow: var(--ub-specular), var(--ub-bar-shadow-hover);
+        backdrop-filter: blur(var(--agy-blur, 14px)) saturate(1.3);
+        -webkit-backdrop-filter: blur(var(--agy-blur, 14px)) saturate(1.3);
+      }
+
+      .items {
+        display: flex;
+        align-items: center;
+        gap: 13px;
+        flex-wrap: nowrap;
+        min-width: 0;
+        overflow: hidden;
+      }
+      .pool-group {
+        display: inline-flex;
+        align-items: center;
+        gap: 11px;
+        min-width: 0;
+      }
+      .pool-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 12.4px;
+        font-weight: 500;
+        color: var(--ub-text);
+        white-space: nowrap;
+        line-height: 1;
+      }
+      .brand-ico {
+        flex-shrink: 0;
+        display: block;
+      }
+      .brand-img {
+        width: 14px;
+        height: 14px;
+        object-fit: contain;
+        user-select: none;
+        pointer-events: none;
+      }
+      .brand-ico.is-gemini { color: var(--ub-gemini-fg); }
+      .brand-ico.is-claude { color: var(--ub-claude-fg); }
+
+      /* Pixel-aligned metric: ring vertically centered, text tokens baseline-aligned */
+      .item {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        white-space: nowrap;
+      }
+      .item-text {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 4px;
+        line-height: 1;
+      }
+      .item-lbl {
+        color: var(--ub-text-sub);
+        font-size: 12.2px;
+        font-weight: 400;
+      }
+      .val {
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--ub-text);
+      }
+      .sub {
+        color: var(--ub-text-muted);
+        font-size: 11.4px;
+        font-weight: 400;
+      }
+      .meta-txt {
+        color: var(--ub-text-muted);
+        font-size: 11.4px;
+        font-weight: 400;
+      }
+
+      .ring {
+        display: block;
+        transform: rotate(-90deg);
+        flex-shrink: 0;
+      }
+      .ring-track {
+        fill: none;
+        stroke: var(--ub-ring-track);
+        stroke-width: 2.35;
+      }
+      .ring-fill {
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 2.35;
+        stroke-linecap: round;
+        transition: stroke-dashoffset 0.28s ease;
+      }
+      .tone-ok { color: var(--ub-ok); }
+      .tone-accent { color: var(--ub-accent); }
+      .tone-warn { color: var(--ub-warn); }
+      .tone-danger { color: var(--ub-danger); }
+      .tone-muted { color: var(--ub-muted); }
+
+      .sep {
+        width: 1px;
+        height: 10px;
+        background: var(--ub-sep);
+        flex-shrink: 0;
+      }
+
+      .right {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 11.2px;
+        color: var(--ub-text-sub);
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .warn-chip {
+        display: inline-flex;
+        align-items: center;
+        height: 17px;
+        padding: 0 7px;
+        border-radius: 9999px;
+        font-size: 10.8px;
+        font-weight: 500;
+        background: color-mix(in oklab, var(--ub-warn) 16%, transparent);
+        color: var(--ub-warn);
+        text-shadow: none;
+      }
+      .warn-chip.is-danger {
+        background: color-mix(in oklab, var(--ub-danger) 16%, transparent);
+        color: var(--ub-danger);
+      }
+
+      .model-txt {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        color: var(--ub-text-sub);
+        font-size: 12px;
+        font-weight: 400;
+        line-height: 1;
+      }
+      .dot {
+        width: 5px;
+        height: 5px;
+        border-radius: 9999px;
+        background: var(--ub-primary);
+        opacity: 0;
+        transition: opacity 0.16s ease;
+        flex-shrink: 0;
+      }
+      .dot.is-loading {
+        opacity: 1;
+        animation: um-pulse 0.9s ease-in-out infinite;
+      }
+
+      .pill-action {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 4.5px;
+        height: 18px;
+        padding: 0 8px;
+        border-radius: 9999px;
+        border: 1px solid color-mix(in oklab, var(--ub-warn) 38%, transparent);
+        background: color-mix(in oklab, var(--ub-warn) 13%, transparent);
+        color: var(--ub-warn);
+        font-family: inherit;
+        font-size: 10.6px;
+        font-weight: 600;
+        line-height: 1;
+        cursor: pointer;
+        white-space: nowrap;
+        text-shadow: none;
+        transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+      }
+      .pill-action:hover {
+        background: color-mix(in oklab, var(--ub-warn) 22%, transparent);
+      }
+      .pill-action:active {
+        transform: scale(0.97);
+      }
+      .pill-action:focus-visible {
+        outline: 2px solid var(--ub-focus);
+        outline-offset: 2px;
+      }
+      .pill-action:disabled {
+        opacity: 0.72;
+        cursor: default;
+        transform: none;
+      }
+      .pill-action.is-waiting,
+      .pill-action.is-dep {
+        border-color: color-mix(in oklab, var(--ub-primary) 38%, transparent);
+        background: color-mix(in oklab, var(--ub-primary) 12%, transparent);
+        color: var(--ub-primary);
+      }
+      .pill-action.is-waiting:hover,
+      .pill-action.is-dep:hover {
+        background: color-mix(in oklab, var(--ub-primary) 20%, transparent);
+      }
+      .pill-action.is-syncing {
+        border-color: color-mix(in oklab, var(--ub-ok) 38%, transparent);
+        background: color-mix(in oklab, var(--ub-ok) 13%, transparent);
+        color: var(--ub-ok);
+      }
+      .pill-dot {
+        width: 5px;
+        height: 5px;
+        border-radius: 9999px;
+        background: currentColor;
+        flex-shrink: 0;
+      }
+      .pill-action.is-waiting .pill-dot,
+      .pill-action.is-syncing .pill-dot {
+        animation: um-pulse 1s ease-in-out infinite;
+      }
+
+      @keyframes um-pulse {
+        0%, 100% { opacity: 0.3; }
+        50% { opacity: 1; }
+      }
+
+      /* Detail Popover — Unified 1:1 with Wallpaper Control Panel Glass Aesthetic */
+      .popover {
+        position: absolute;
+        left: 0;
+        bottom: calc(100% + 7px);
+        width: min(392px, 100%);
+        padding: 13px 15px 12px;
+        border-radius: 18px;
+        border: 1px solid var(--ub-pop-border);
+        background: var(--ub-pop-bg);
+        backdrop-filter: blur(22px) saturate(1.42);
+        -webkit-backdrop-filter: blur(22px) saturate(1.42);
+        color: var(--ub-text);
+        box-shadow: var(--ub-pop-shadow);
+        font-size: 12px;
+        line-height: 1.45;
+        font-variant-numeric: tabular-nums;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        opacity: 0;
+        transform: translateY(6px) scale(0.985);
+        transform-origin: bottom left;
+        pointer-events: none;
+        transition: opacity 0.17s cubic-bezier(0.16, 1, 0.3, 1), transform 0.17s cubic-bezier(0.16, 1, 0.3, 1);
+        z-index: 60;
+      }
+      .popover.is-visible {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+        pointer-events: auto;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .popover, .bar, .ring-fill {
+          transition: none !important;
+        }
+      }
+
+      .pop-card {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px 11px;
+        border-radius: 12px;
+        background: var(--ub-card-bg);
+        border: 1px solid var(--ub-card-border);
+      }
+      .pop-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--ub-text);
+      }
+      .pop-title-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--ub-text-muted);
+      }
+      .ctx-meter {
+        position: relative;
+        width: 100%;
+        height: 5px;
+        border-radius: 9999px;
+        background: var(--ub-ring-track);
+        overflow: hidden;
+      }
+      .ctx-meter-fill {
+        height: 100%;
+        border-radius: 9999px;
+        background: linear-gradient(90deg, var(--ub-primary), var(--ub-accent));
+        transition: width 0.25s ease;
+      }
+      .ctx-meter-fill.is-warn {
+        background: linear-gradient(90deg, var(--ub-warn), var(--ub-danger));
+      }
+      .ctx-rec-tick {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 1.5px;
+        background: var(--ub-text-muted);
+        opacity: 0.65;
+      }
+
+      .pop-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .pop-kv {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+      }
+      .pop-k {
+        font-size: 10.5px;
+        color: var(--ub-text-muted);
+      }
+      .pop-v {
+        font-size: 11.8px;
+        font-weight: 600;
+        color: var(--ub-text);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .pop-note {
+        font-size: 11px;
+        line-height: 1.5;
+        color: var(--ub-warn);
+        background: color-mix(in oklab, var(--ub-warn) 11%, transparent);
+        border: 1px solid color-mix(in oklab, var(--ub-warn) 24%, transparent);
+        border-radius: 9px;
+        padding: 6px 9px;
+      }
+      .pop-note.is-waiting,
+      .pop-note.is-info {
+        color: var(--ub-primary);
+        background: color-mix(in oklab, var(--ub-primary) 10%, transparent);
+        border-color: color-mix(in oklab, var(--ub-primary) 22%, transparent);
+      }
+      .pop-note.is-syncing {
+        color: var(--ub-ok);
+        background: color-mix(in oklab, var(--ub-ok) 11%, transparent);
+        border-color: color-mix(in oklab, var(--ub-ok) 24%, transparent);
+      }
+      .pop-note-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-top: 6px;
+      }
+
+      .pop-qblock {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .pop-qblock + .pop-qblock {
+        padding-top: 8px;
+        border-top: 1px solid var(--ub-card-border);
+      }
+      .pop-qhead {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11.4px;
+        font-weight: 600;
+        color: var(--ub-text);
+      }
+      .pop-qrow {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .pop-qline {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 11.2px;
+        color: var(--ub-text-sub);
+      }
+      .pop-qsub {
+        font-size: 10.6px;
+        color: var(--ub-text-muted);
+        font-weight: 400;
+      }
+      .pop-track {
+        width: 100%;
+        height: 4px;
+        border-radius: 9999px;
+        background: var(--ub-ring-track);
+        overflow: hidden;
+      }
+      .pop-fill {
+        height: 100%;
+        border-radius: 9999px;
+        background: currentColor;
+        transition: width 0.25s ease;
+      }
+
+      .pop-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-top: 2px;
+        font-size: 11px;
+        color: var(--ub-text-muted);
+      }
+      .pop-foot-btns {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      /* Same 8px-radius clean glass buttons as Wallpaper Panel .icon-btn & .primary-btn */
+      .pop-btn {
+        appearance: none;
+        height: 26px;
+        padding: 0 9px;
+        border-radius: 8px;
+        border: 1px solid var(--ub-btn-border);
+        background: var(--ub-btn-bg);
+        color: var(--ub-text-sub);
+        font-family: inherit;
+        font-size: 11.2px;
+        font-weight: 500;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+      }
+      .pop-btn:hover {
+        background: var(--ub-btn-hover);
+        color: var(--ub-text);
+      }
+      .pop-btn:active {
+        transform: scale(0.97);
+      }
+      .pop-btn:focus-visible {
+        outline: 2px solid var(--ub-focus);
+        outline-offset: 2px;
+      }
+      .pop-btn.is-primary {
+        border: none;
+        background: var(--ub-primary);
+        color: #ffffff;
+      }
+      .pop-btn.is-primary:hover {
+        background: var(--ub-primary-hover);
+        color: #ffffff;
+      }
+      .pop-btn.is-auth {
+        border-color: color-mix(in oklab, var(--ub-warn) 40%, transparent);
+        background: color-mix(in oklab, var(--ub-warn) 13%, transparent);
+        color: var(--ub-warn);
+        font-weight: 600;
+      }
+      .pop-btn.is-auth:hover {
+        background: color-mix(in oklab, var(--ub-warn) 22%, transparent);
+      }
+      .pop-btn:disabled {
+        opacity: 0.55;
+        cursor: default;
+        transform: none;
+      }
+      .update-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 9999px;
+        background: var(--ub-primary);
+      }
+      .empty-hint {
+        font-size: 11.2px;
+        color: var(--ub-text-muted);
+      }
+    `;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'wrap';
+
+    const popover = document.createElement('div');
+    popover.className = 'popover';
+
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    bar.setAttribute('role', 'button');
+    bar.setAttribute('tabindex', '0');
+    bar.setAttribute('aria-expanded', 'false');
+    bar.setAttribute('aria-label', '对话上下文与账号额度状态条');
+
+    const items = document.createElement('div');
+    items.className = 'items';
+
+    const right = document.createElement('div');
+    right.className = 'right';
+
+    bar.appendChild(items);
+    bar.appendChild(right);
+
+    wrap.addEventListener('mouseenter', scheduleOpenPopover);
+    wrap.addEventListener('mouseleave', scheduleClosePopover);
+
+    const togglePin = (e) => {
+      e.stopPropagation();
+      state.pinned = !state.pinned;
+      syncPopoverVisibility();
+      if (state.pinned) {
+        const authSt = getQuotaAuthStatus(state.snapshot);
+        const depSt = getQuotaDepStatus(state.snapshot);
+        refreshSnapshot(authSt === 'ok' && depSt === 'installed');
+      }
+    };
+
+    bar.addEventListener('click', togglePin);
+    bar.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        togglePin(e);
+      } else if (e.key === 'Escape' && (state.pinned || state.hovered)) {
+        e.preventDefault();
+        state.pinned = false;
+        state.hovered = false;
+        syncPopoverVisibility();
+      }
+    });
+    popover.addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
+
+    wrap.appendChild(popover);
+    wrap.appendChild(bar);
+    shadow.appendChild(style);
+    shadow.appendChild(wrap);
+
+    return { wrap, bar, items, right, popover };
+  }
+
+  function getQuotaAuthStatus(snap) {
+    const raw = snap && snap.quota && snap.quota.authStatus ? String(snap.quota.authStatus) : 'ok';
+    if (raw === 'required' || raw === 'waiting' || raw === 'syncing') return raw;
+    return 'ok';
+  }
+
+  function getQuotaDepStatus(snap) {
+    const raw = snap && snap.quota && snap.quota.depStatus ? String(snap.quota.depStatus) : 'installed';
+    if (raw === 'missing' || raw === 'installing' || raw === 'install_failed') return raw;
+    return 'installed';
+  }
+
+  function syncFastPolling(snap) {
+    const authSt = getQuotaAuthStatus(snap);
+    const depSt = getQuotaDepStatus(snap);
+    const shouldFast = !state.disposed && state.ubConfig.enabled && (authSt === 'waiting' || authSt === 'syncing' || depSt === 'installing');
+    if (shouldFast && !state.fastPollTimer) {
+      state.fastPollTimer = setInterval(() => {
+        if (document.hidden || state.disposed || !state.ubConfig.enabled) return;
+        refreshSnapshot(false);
+      }, 1300);
+    } else if (!shouldFast && state.fastPollTimer) {
+      clearInterval(state.fastPollTimer);
+      state.fastPollTimer = null;
+    }
+  }
+
+  function buildEnabledPools(snap, ub) {
+    const groups = (snap && snap.quota && snap.quota.groups) || {};
+    const list = [];
+
+    if (ub.showGemini) {
+      list.push({
+        key: 'gemini',
+        brand: 'gemini',
+        label: 'Gemini',
+        data: groups.gemini || null,
+      });
+    }
+
+    if (ub.showClaude) {
+      list.push({
+        key: 'claude',
+        brand: 'claude',
+        label: 'Claude',
+        data: groups.claude || groups.claude_gpt || null,
+      });
+    }
+
+    return list;
+  }
+
+  function selectBarPools(allEnabledPools, snap) {
+    if (allEnabledPools.length <= 1) {
+      return allEnabledPools;
+    }
+    const family = snap && snap.context && snap.context.modelFamily ? snap.context.modelFamily : 'gemini';
+    if (family === 'claude' || family === 'gpt') {
+      const m = allEnabledPools.find((p) => p.key === 'claude');
+      return m ? [m] : [allEnabledPools[0]];
+    }
+    const g = allEnabledPools.find((p) => p.key === 'gemini');
+    return g ? [g] : [allEnabledPools[0]];
+  }
+
+  function createBarMetricNode(label, pct, subText, isContext, forceWarn) {
+    const valid = typeof pct === 'number' && Number.isFinite(pct);
+    let tone = toneForRemaining(valid ? pct : null, isContext);
+    if (forceWarn && tone === 'accent') tone = 'warn';
+
+    const span = document.createElement('span');
+    span.className = 'item';
+    span.appendChild(createRingSvg(valid ? pct : 0, tone));
+
+    const txtGroup = document.createElement('span');
+    txtGroup.className = 'item-text';
+
+    const lbl = document.createElement('span');
+    lbl.className = 'item-lbl';
+    lbl.textContent = label;
+    txtGroup.appendChild(lbl);
+
+    const val = document.createElement('span');
+    val.className = 'val';
+    val.textContent = valid ? Math.round(Math.max(0, Math.min(100, pct))) + '%' : '--';
+    txtGroup.appendChild(val);
+
+    if (subText) {
+      const sub = document.createElement('span');
+      sub.className = 'sub';
+      sub.textContent = subText;
+      txtGroup.appendChild(sub);
+    }
+
+    span.appendChild(txtGroup);
+    return { wrap: span, txtGroup };
+  }
+
+  function openWallpaperTab(tabName) {
+    state.pinned = false;
+    state.hovered = false;
+    syncPopoverVisibility();
+    if (typeof window.__AGY_WP_OPEN_TAB__ === 'function') {
+      window.__AGY_WP_OPEN_TAB__(tabName || 'all');
+    } else if (typeof window.__AGY_WP_TOGGLE_PANEL__ === 'function') {
+      window.__AGY_WP_TOGGLE_PANEL__();
+    }
+  }
+
+  function renderPopoverContent(snap) {
+    const popover = state.refs.popover;
+    popover.replaceChildren();
+    const ub = state.ubConfig;
+    const ac = computeEffectiveContext(snap ? snap.context : null, ub);
+
+    // Card 1: Context Window
+    if (ub.showContext || (!ub.showGemini && !ub.showClaude)) {
+      const ctxCard = document.createElement('div');
+      ctxCard.className = 'pop-card';
+
+      const ctxTitle = document.createElement('div');
+      ctxTitle.className = 'pop-title';
+      const t1 = document.createElement('span');
+      t1.textContent = '当前对话上下文';
+      const t2 = document.createElement('span');
+      t2.className = 'pop-title-right';
+      const turnText = ac && !ac.isNewChat && ac.turnCount > 0 ? ` · 第 ${ac.turnCount} 轮` : '';
+      t2.textContent = (ac ? ac.modelLabel : '暂无记录') + turnText;
+      ctxTitle.appendChild(t1);
+      ctxTitle.appendChild(t2);
+      ctxCard.appendChild(ctxTitle);
+
+      if (ac) {
+        const meter = document.createElement('div');
+        meter.className = 'ctx-meter';
+        const fill = document.createElement('div');
+        const usedPct = Math.max(0, Math.min(100, Number(ac.usedPct || 0)));
+        fill.className = 'ctx-meter-fill' + (ac.overRecommended || ac.remainingPct <= 15 ? ' is-warn' : '');
+        fill.style.width = (ac.isNewChat ? 0 : Math.max(usedPct, ac.contextTokens > 0 ? 1.5 : 0)) + '%';
+        meter.appendChild(fill);
+
+        if (ac.contextLimit > 0 && ac.recommendedLimit > 0 && ac.recommendedLimit < ac.contextLimit) {
+          const tick = document.createElement('span');
+          tick.className = 'ctx-rec-tick';
+          tick.style.left = Math.min(98, Math.round((ac.recommendedLimit / ac.contextLimit) * 1000) / 10) + '%';
+          tick.title = '建议新开对话参考线 (' + fmtTokens(ac.recommendedLimit) + ')';
+          meter.appendChild(tick);
+        }
+        ctxCard.appendChild(meter);
+
+        const grid = document.createElement('div');
+        grid.className = 'pop-grid';
+        const recText = ac.recommendedLimit ? fmtTokens(ac.recommendedLimit) : '300K';
+        const hitLabel = ac.lastCacheHitRate === 0 && ac.convCacheHitRate > 0 ? '剩余 / 缓存均值' : '剩余 / 缓存命中';
+        const hitVal = ac.lastCacheHitRate === 0 && ac.convCacheHitRate > 0 ? ac.convCacheHitRate : ac.cacheHitRate;
+        const pairs = [
+          ['已用 / 建议线', fmtTokens(ac.contextTokens) + ' / ' + recText],
+          [hitLabel, ac.remainingPct + '% / ' + hitVal + '%'],
+          ['窗口上限 / 输出', fmtTokens(ac.contextLimit) + ' / ' + fmtTokens(ac.outputTokens)],
+        ];
+        for (const [k, v] of pairs) {
+          const kv = document.createElement('div');
+          kv.className = 'pop-kv';
+          const ke = document.createElement('span');
+          ke.className = 'pop-k';
+          ke.textContent = k;
+          const ve = document.createElement('span');
+          ve.className = 'pop-v';
+          ve.textContent = v;
+          kv.appendChild(ke);
+          kv.appendChild(ve);
+          grid.appendChild(kv);
+        }
+        ctxCard.appendChild(grid);
+
+        if (ub.showContextWarning && ac.overRecommended) {
+          const note = document.createElement('div');
+          note.className = 'pop-note';
+          note.textContent = '上下文已达 ' + recText + ' 提醒线，可执行 /compact 压缩或整理后开启新对话。';
+          ctxCard.appendChild(note);
+        }
+      }
+      popover.appendChild(ctxCard);
+    }
+
+    // Card 2: Official Quotas & Dependency Status
+    const wantsAnyQuota = (ub.showGemini || ub.showClaude) && (ub.showFiveHour || ub.showWeekly);
+    if (wantsAnyQuota) {
+      const qCard = document.createElement('div');
+      qCard.className = 'pop-card';
+
+      const qTitle = document.createElement('div');
+      qTitle.className = 'pop-title';
+      const qt1 = document.createElement('span');
+      qt1.textContent = '官方账号限额';
+      const qt2 = document.createElement('span');
+      qt2.className = 'pop-title-right';
+      const depVer = snap && snap.quota && snap.quota.depVersion ? `agy v${snap.quota.depVersion}` : '';
+      qt2.textContent = snap && snap.quota && snap.quota.fetchedAt ? '同步 ' + fmtTime(snap.quota.fetchedAt) : depVer;
+      qTitle.appendChild(qt1);
+      qTitle.appendChild(qt2);
+      qCard.appendChild(qTitle);
+
+      const depStatus = getQuotaDepStatus(snap);
+      const authStatus = getQuotaAuthStatus(snap);
+      const authReason = snap && snap.quota && snap.quota.authReason ? String(snap.quota.authReason) : '';
+      const installCmd = (snap && snap.quota && snap.quota.installCmd) || 'irm https://antigravity.google/cli/install.ps1 | iex';
+
+      if (depStatus === 'missing' || depStatus === 'install_failed') {
+        const note = document.createElement('div');
+        note.className = 'pop-note' + (depStatus === 'missing' ? ' is-info' : '');
+        const msg = document.createElement('div');
+        msg.textContent = depStatus === 'install_failed'
+          ? '自动安装 agy CLI 未完成（' + ((snap && snap.quota && snap.quota.depError) || '请检查网络') + '）。可重试一键安装，或复制命令到 PowerShell 运行：'
+          : '官方额度检测依赖 Antigravity CLI (agy)（免管理员，装于用户目录；上下文监控无需此依赖已正常工作）。';
+        note.appendChild(msg);
+
+        const acts = document.createElement('div');
+        acts.className = 'pop-note-actions';
+
+        const instBtn = document.createElement('button');
+        instBtn.type = 'button';
+        instBtn.className = 'pop-btn is-primary';
+        instBtn.textContent = depStatus === 'install_failed' ? '重试一键安装' : '一键安装 agy CLI';
+        instBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          triggerInstallAgy();
+        });
+        acts.appendChild(instBtn);
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'pop-btn';
+        copyBtn.textContent = state.copiedCmd ? '已复制命令' : '复制命令';
+        copyBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const ok = await copyTextSafe(installCmd);
+          if (ok) {
+            state.copiedCmd = true;
+            renderSnapshot();
+            setTimeout(() => {
+              state.copiedCmd = false;
+              if (!state.disposed) renderSnapshot();
+            }, 2000);
+          }
+        });
+        acts.appendChild(copyBtn);
+
+        const recheckBtn = document.createElement('button');
+        recheckBtn.type = 'button';
+        recheckBtn.className = 'pop-btn';
+        recheckBtn.textContent = '重新检测';
+        recheckBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          refreshSnapshot(true);
+        });
+        acts.appendChild(recheckBtn);
+
+        note.appendChild(acts);
+        qCard.appendChild(note);
+      } else if (depStatus === 'installing') {
+        const note = document.createElement('div');
+        note.className = 'pop-note is-waiting';
+        note.textContent = '正在从 antigravity.google 下载安装官方 agy CLI（约 20~60 秒），完成后将自动启用额度同步…';
+        qCard.appendChild(note);
+      } else if (authStatus === 'waiting') {
+        const note = document.createElement('div');
+        note.className = 'pop-note is-waiting';
+        note.textContent = '请在弹出的浏览器页面完成 Google 账号授权；关闭页面将自动恢复提醒状态。';
+        qCard.appendChild(note);
+      } else if (authStatus === 'syncing') {
+        const note = document.createElement('div');
+        note.className = 'pop-note is-syncing';
+        note.textContent = '登录授权成功，正在同步官方账号限额…';
+        qCard.appendChild(note);
+      } else if (authStatus === 'required') {
+        const note = document.createElement('div');
+        note.className = 'pop-note';
+        if (authReason === 'closed') {
+          note.textContent = '登录页面已关闭，尚未完成授权；点击下方「更新登录状态」可重新拉起。';
+        } else if (authReason === 'cancelled') {
+          note.textContent = '已取消等待登录；需要同步官方限额时点击下方按钮即可。';
+        } else {
+          note.textContent = '首次使用或登录过期，需在浏览器完成一次 agy 授权以读取官方额度。';
+        }
+        qCard.appendChild(note);
+      }
+
+      if (depStatus === 'installed') {
+        const enabledPools = buildEnabledPools(snap, ub);
+        const poolsWithData = enabledPools.filter((p) => p.data && (p.data.fiveH || p.data.weekly));
+        if (poolsWithData.length > 0) {
+          for (const pool of poolsWithData) {
+            const block = document.createElement('div');
+            block.className = 'pop-qblock';
+
+            const head = document.createElement('div');
+            head.className = 'pop-qhead';
+            const lbl = document.createElement('span');
+            lbl.className = 'pool-label';
+            lbl.appendChild(createBrandIconSvg(pool.brand));
+            const name = document.createElement('span');
+            name.textContent = pool.label;
+            lbl.appendChild(name);
+            head.appendChild(lbl);
+            block.appendChild(head);
+
+            const slots = [];
+            if (ub.showFiveHour && pool.data.fiveH) slots.push({ label: '5 小时限额', data: pool.data.fiveH });
+            if (ub.showWeekly && pool.data.weekly) slots.push({ label: '周限额', data: pool.data.weekly });
+
+            for (const slot of slots) {
+              const row = document.createElement('div');
+              row.className = 'pop-qrow';
+              const line = document.createElement('div');
+              line.className = 'pop-qline';
+              const lLeft = document.createElement('span');
+              lLeft.textContent = slot.label;
+              const lRight = document.createElement('span');
+              const pct = slot.data.remainingPct;
+              const tone = toneForRemaining(pct, false);
+              lRight.className = 'val tone-' + tone;
+              lRight.textContent = pct + '% ';
+              const sub = document.createElement('span');
+              sub.className = 'pop-qsub';
+              sub.textContent = fmtCountdownFull(slot.data.resetMs);
+              lRight.appendChild(sub);
+              line.appendChild(lLeft);
+              line.appendChild(lRight);
+
+              const track = document.createElement('div');
+              track.className = 'pop-track';
+              const fill = document.createElement('div');
+              fill.className = 'pop-fill tone-' + tone;
+              fill.style.width = Math.max(0, Math.min(100, pct)) + '%';
+              track.appendChild(fill);
+
+              row.appendChild(line);
+              row.appendChild(track);
+              block.appendChild(row);
+            }
+            qCard.appendChild(block);
+          }
+        } else if (snap && snap.quota && snap.quota.planNote) {
+          const note = document.createElement('div');
+          note.className = 'pop-note is-info';
+          note.textContent = snap.quota.planNote;
+          qCard.appendChild(note);
+        } else if (authStatus === 'ok') {
+          const empty = document.createElement('div');
+          empty.className = 'pop-qsub';
+          empty.textContent = snap && snap.quota && snap.quota.error
+            ? '暂未取到官方限额：' + snap.quota.error
+            : '正在同步官方账号限额…';
+          qCard.appendChild(empty);
+        }
+      }
+      popover.appendChild(qCard);
+    }
+
+    // Footer — Unified Wallpaper Panel buttons
+    const foot = document.createElement('div');
+    foot.className = 'pop-foot';
+    const fTime = document.createElement('span');
+    fTime.textContent = (state.pinned ? '已固定 · ' : '') + '更新于 ' + fmtTime(snap ? snap.generatedAt : 0);
+
+    const btns = document.createElement('div');
+    btns.className = 'pop-foot-btns';
+
+    if (typeof window.__AGY_WP_OPEN_TAB__ === 'function') {
+      const setBtn = document.createElement('button');
+      setBtn.type = 'button';
+      setBtn.className = 'pop-btn';
+      setBtn.id = 'ubOpenSettingsBtn';
+      setBtn.textContent = '显示设置';
+      setBtn.title = '打开壁纸与状态条控制面板';
+      if (window.__AGY_WP_HAS_UPDATE__) {
+        const uDot = document.createElement('span');
+        uDot.className = 'update-dot';
+        setBtn.appendChild(uDot);
+      }
+      setBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openWallpaperTab('usage');
+      });
+      btns.appendChild(setBtn);
+    }
+
+    const depStatus = getQuotaDepStatus(snap);
+    const authStatus = getQuotaAuthStatus(snap);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+
+    if (wantsAnyQuota && (depStatus === 'missing' || depStatus === 'install_failed')) {
+      btn.className = 'pop-btn is-primary';
+      btn.textContent = '安装 agy';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        triggerInstallAgy();
+      });
+    } else if (wantsAnyQuota && depStatus === 'installing') {
+      btn.className = 'pop-btn';
+      btn.disabled = true;
+      btn.textContent = '安装中…';
+    } else if (wantsAnyQuota && authStatus === 'required') {
+      btn.className = 'pop-btn is-auth';
+      btn.disabled = Boolean(state.inFlight);
+      btn.textContent = '更新登录';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        startInteractiveLogin();
+      });
+    } else if (wantsAnyQuota && authStatus === 'waiting') {
+      btn.className = 'pop-btn';
+      btn.textContent = '取消等待';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        cancelInteractiveLogin();
+      });
+    } else if (wantsAnyQuota && authStatus === 'syncing') {
+      btn.className = 'pop-btn';
+      btn.disabled = true;
+      btn.textContent = '同步中…';
+    } else {
+      btn.className = 'pop-btn';
+      btn.disabled = Boolean(state.inFlight);
+      btn.textContent = state.inFlight ? '刷新中…' : '刷新';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        refreshSnapshot(true);
+      });
+    }
+    btns.appendChild(btn);
+
+    foot.appendChild(fTime);
+    foot.appendChild(btns);
+    popover.appendChild(foot);
+  }
+
+  function renderSnapshot() {
+    if (state.disposed || !state.host || !state.refs) return;
+    const ub = state.ubConfig;
+    state.host.style.setProperty('--ub-host-font', detectHostFontFamily());
+    state.host.setAttribute('data-theme', detectDarkTheme() ? 'dark' : 'light');
+    state.host.setAttribute('data-wp-active', detectWallpaperActive() ? '1' : '0');
+    state.host.setAttribute('data-style', ub.style || 'glass');
+
+    const { items, right } = state.refs;
+    items.replaceChildren();
+    right.replaceChildren();
+
+    const snap = state.snapshot;
+    const depStatus = getQuotaDepStatus(snap);
+    const authStatus = getQuotaAuthStatus(snap);
+    const authReason = snap && snap.quota && snap.quota.authReason ? String(snap.quota.authReason) : '';
+    syncFastPolling(snap);
+
+    const wantsAnyQuota = (ub.showGemini || ub.showClaude) && (ub.showFiveHour || ub.showWeekly);
+    let leftCount = 0;
+
+    // 1. Quota items on left (always follows active model so bar stays sleek single-line)
+    if (wantsAnyQuota && depStatus === 'installed') {
+      const allEnabled = buildEnabledPools(snap, ub);
+      const visiblePools = selectBarPools(allEnabled, snap);
+
+      visiblePools.forEach((pool, idx) => {
+        if (idx > 0) {
+          const sep = document.createElement('span');
+          sep.className = 'sep';
+          items.appendChild(sep);
+        }
+        const pGroup = document.createElement('span');
+        pGroup.className = 'pool-group';
+
+        const pLbl = document.createElement('span');
+        pLbl.className = 'pool-label';
+        pLbl.appendChild(createBrandIconSvg(pool.brand));
+        const pTxt = document.createElement('span');
+        pTxt.textContent = pool.label;
+        pLbl.appendChild(pTxt);
+        pGroup.appendChild(pLbl);
+
+        if (ub.showFiveHour) {
+          const fiveData = pool.data && pool.data.fiveH;
+          const cd = ub.showCountdown && fiveData ? fmtCountdownCompact(fiveData.resetMs) : '';
+          pGroup.appendChild(createBarMetricNode('5h', fiveData ? fiveData.remainingPct : null, cd, false, false).wrap);
+        }
+        if (ub.showWeekly) {
+          const weekData = pool.data && pool.data.weekly;
+          const cd = ub.showCountdown && weekData ? fmtCountdownCompact(weekData.resetMs) : '';
+          pGroup.appendChild(createBarMetricNode('周', weekData ? weekData.remainingPct : null, cd, false, false).wrap);
+        }
+
+        items.appendChild(pGroup);
+        leftCount++;
+      });
+    }
+
+    const ac = computeEffectiveContext(snap ? snap.context : null, ub);
+
+    // 2. Context item on left
+    if (ub.showContext) {
+      if (leftCount > 0) {
+        const sep = document.createElement('span');
+        sep.className = 'sep';
+        items.appendChild(sep);
+      }
+      const ctxBuilt = createBarMetricNode(
+        '上下文',
+        ac ? ac.remainingPct : null,
+        '',
+        true,
+        Boolean(ub.showContextWarning && ac && ac.overRecommended)
+      );
+      if (ac && !ac.isNewChat && ub.showContextTokens) {
+        const tkTxt = document.createElement('span');
+        tkTxt.className = 'meta-txt';
+        tkTxt.textContent = fmtTokens(ac.contextTokens);
+        ctxBuilt.txtGroup.appendChild(tkTxt);
+      }
+      if (ac && !ac.isNewChat && ub.showCacheHit) {
+        const hitVal = ac.lastCacheHitRate === 0 && ac.convCacheHitRate > 0 ? ac.convCacheHitRate : ac.cacheHitRate;
+        const chTxt = document.createElement('span');
+        chTxt.className = 'meta-txt';
+        chTxt.textContent = '缓存' + Math.round(hitVal) + '%';
+        ctxBuilt.txtGroup.appendChild(chTxt);
+      }
+      items.appendChild(ctxBuilt.wrap);
+      leftCount++;
+    }
+
+    // 3. Action pills & Model label on right (clean, zero redundant icon)
+    if (wantsAnyQuota && (depStatus === 'missing' || depStatus === 'install_failed' || depStatus === 'installing')) {
+      const depBtn = document.createElement('button');
+      depBtn.type = 'button';
+      const dot = document.createElement('span');
+      dot.className = 'pill-dot';
+      const lbl = document.createElement('span');
+      if (depStatus === 'installing') {
+        depBtn.className = 'pill-action is-waiting';
+        depBtn.disabled = true;
+        lbl.textContent = '正在安装 agy CLI…';
+      } else if (depStatus === 'install_failed') {
+        depBtn.className = 'pill-action';
+        lbl.textContent = 'agy 安装未完成 · 查看';
+        depBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.pinned = true;
+          syncPopoverVisibility();
+        });
+      } else {
+        depBtn.className = 'pill-action is-dep';
+        lbl.textContent = '安装 agy 检测额度';
+        depBtn.title = '点击展开或一键安装官方 Antigravity CLI (agy) 以启用额度监控';
+        depBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.pinned = true;
+          syncPopoverVisibility();
+        });
+      }
+      depBtn.appendChild(dot);
+      depBtn.appendChild(lbl);
+      right.appendChild(depBtn);
+    } else if (wantsAnyQuota && authStatus !== 'ok') {
+      const authBtn = document.createElement('button');
+      authBtn.type = 'button';
+      const aDot = document.createElement('span');
+      aDot.className = 'pill-dot';
+      const aLbl = document.createElement('span');
+
+      if (authStatus === 'required') {
+        authBtn.className = 'pill-action';
+        aLbl.textContent = '更新登录状态';
+        authBtn.title = authReason === 'closed'
+          ? '登录页面已关闭，尚未完成登录；点击重新拉起登录'
+          : '点击拉起浏览器完成官方额度登录授权';
+        authBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          startInteractiveLogin();
+        });
+      } else if (authStatus === 'waiting') {
+        authBtn.className = 'pill-action is-waiting';
+        aLbl.textContent = '等待登录…';
+        authBtn.title = '请在弹出的浏览器完成授权；点击可取消等待';
+        authBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          cancelInteractiveLogin();
+        });
+      } else if (authStatus === 'syncing') {
+        authBtn.className = 'pill-action is-syncing';
+        authBtn.disabled = true;
+        aLbl.textContent = '正在同步额度…';
+      }
+      authBtn.appendChild(aDot);
+      authBtn.appendChild(aLbl);
+      right.appendChild(authBtn);
+    }
+
+    if (ub.showContext && ub.showContextWarning && ac && (ac.remainingPct <= 15 || ac.overRecommended)) {
+      const warnChip = document.createElement('span');
+      warnChip.className = 'warn-chip' + (ac.remainingPct <= 15 ? ' is-danger' : '');
+      warnChip.textContent = ac.remainingPct <= 15 ? '建议 /compact' : '建议新对话';
+      right.appendChild(warnChip);
+    }
+
+    const isLoading = authStatus === 'ok' && depStatus === 'installed' && Boolean(
+      state.inFlight || (snap && snap.quota && snap.quota.loading)
+    );
+
+    if (ub.showModelName && ac && ac.modelLabel) {
+      const mTxt = document.createElement('span');
+      mTxt.className = 'model-txt';
+      const mLabel = document.createElement('span');
+      mLabel.textContent = ac.modelLabel;
+      const dot = document.createElement('span');
+      dot.className = 'dot' + (isLoading ? ' is-loading' : '');
+      mTxt.appendChild(mLabel);
+      mTxt.appendChild(dot);
+      right.appendChild(mTxt);
+      leftCount++;
+    } else if (isLoading) {
+      const dot = document.createElement('span');
+      dot.className = 'dot is-loading';
+      right.appendChild(dot);
+    }
+
+    if (leftCount === 0 && right.childElementCount === 0) {
+      const hint = document.createElement('span');
+      hint.className = 'empty-hint';
+      hint.textContent = '状态条已开启 · 悬停可打开显示设置';
+      items.appendChild(hint);
+    }
+
+    renderPopoverContent(snap);
+  }
+
+  function isBlankNewChat() {
+    try {
+      return !document.querySelector('[data-testid="user-message-content"], [class*="user-input-step"], [data-testid="thinking-collapsible-trigger"]');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function extractConversationIdFromLocation() {
+    const uuidRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+    try {
+      const href = String(window.location.href || '');
+      const m = href.match(uuidRe);
+      if (m) return m[0];
+      const el = document.querySelector('[data-conversation-id], [aria-current="page"], [aria-selected="true"]');
+      if (el) {
+        const raw = el.getAttribute('data-conversation-id') || el.getAttribute('data-id') || el.getAttribute('href') || '';
+        const m2 = String(raw).match(uuidRe);
+        if (m2) return m2[0];
+      }
+      return '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  async function startInteractiveLogin() {
+    if (state.disposed || !state.ubConfig.enabled) return;
+    try {
+      const res = await callUsageApi('/api/usage/login', {
+        conversationId: extractConversationIdFromLocation(),
+        isNewChat: isBlankNewChat(),
+      });
+      if (res && res.snapshot) state.snapshot = res.snapshot;
+    } finally {
+      renderSnapshot();
+    }
+  }
+
+  async function cancelInteractiveLogin() {
+    if (state.disposed) return;
+    try {
+      const res = await callUsageApi('/api/usage/cancel-login', {
+        conversationId: extractConversationIdFromLocation(),
+        isNewChat: isBlankNewChat(),
+      });
+      if (res && res.snapshot) state.snapshot = res.snapshot;
+    } finally {
+      renderSnapshot();
+    }
+  }
+
+  async function triggerInstallAgy() {
+    if (state.disposed) return;
+    try {
+      const res = await callUsageApi('/api/usage/install-agy', {
+        conversationId: extractConversationIdFromLocation(),
+        isNewChat: isBlankNewChat(),
+      });
+      if (res && res.snapshot) state.snapshot = res.snapshot;
+    } finally {
+      renderSnapshot();
+    }
+  }
+
+  async function refreshSnapshot(forceQuota) {
+    if (state.disposed || !state.ubConfig.enabled) return;
+    if (state.inFlight) {
+      if (forceQuota) state.pendingForce = true;
+      return;
+    }
+    state.inFlight = true;
+    renderSnapshot();
+    try {
+      const res = await callUsageApi('/api/usage/snapshot', {
+        conversationId: extractConversationIdFromLocation(),
+        isNewChat: isBlankNewChat(),
+        forceQuota: Boolean(forceQuota),
+      });
+      if (res && res.snapshot) {
+        state.snapshot = res.snapshot;
+      }
+    } finally {
+      state.inFlight = false;
+      renderSnapshot();
+      if (state.pendingForce && !state.disposed && state.ubConfig.enabled) {
+        state.pendingForce = false;
+        refreshSnapshot(true);
+      }
+    }
+  }
+
+  function isElementVisible(el) {
+    if (!el || !el.isConnected) return false;
+    try {
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.right > 0 && r.left < window.innerWidth;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function pickEditorCandidate(editors, excludeSelector) {
+    let bestEditor = null;
+    let bestPriority = -1;
+    let bestLeft = Infinity;
+    let bestBottom = -1;
+
+    for (let i = 0; i < editors.length; i++) {
+      const ed = editors[i];
+      if (!isElementVisible(ed)) continue;
+      if (excludeSelector && ed.closest && ed.closest(excludeSelector)) continue;
+      const r = ed.getBoundingClientRect();
+      if (r.width < 200 || r.height < 14) continue;
+      if (r.right <= 20 || r.left >= window.innerWidth - 20) continue;
+      if (r.bottom < window.innerHeight * 0.25 || r.top >= window.innerHeight) continue;
+
+      const priority = ed.getAttribute('data-lexical-editor') === 'true' ? 2 : 1;
+      const better =
+        priority > bestPriority ||
+        (priority === bestPriority && (r.left < bestLeft - 4 || (Math.abs(r.left - bestLeft) <= 4 && r.bottom > bestBottom)));
+      if (better) {
+        bestPriority = priority;
+        bestLeft = r.left;
+        bestBottom = r.bottom;
+        bestEditor = ed;
+      }
+    }
+    return bestEditor;
+  }
+
+  // Mount INSIDE .surface-composer right before .surface-composer-card so official holiday
+  // overlays (like Christmas snow at z-[2] along .surface-composer's top edge) naturally rest
+  // ON TOP of the status bar without ever being occluded!
+  function findComposerCard() {
+    const innerCard = document.querySelector('.surface-composer-card');
+    if (innerCard && isElementVisible(innerCard)) {
+      return innerCard;
+    }
+
+    const tagged = document.querySelector('[data-agy-zone="composer"]:not(.surface-composer)');
+    if (tagged && isElementVisible(tagged)) {
+      return tagged;
+    }
+
+    const editors = document.querySelectorAll('[data-lexical-editor="true"][contenteditable="true"], [role="textbox"][contenteditable="true"], [role="combobox"][contenteditable="true"], textarea');
+    const excludeSelector = '.monaco-editor, .cm-editor, .xterm, [role="dialog"], [data-sidebar-scroll-container="true"], #agy-wp-host';
+    const bestEditor = pickEditorCandidate(editors, excludeSelector) || pickEditorCandidate(editors, '#agy-wp-host');
+    if (!bestEditor) return null;
+
+    const edRect = bestEditor.getBoundingClientRect();
+    const maxCardH = Math.min(440, window.innerHeight * 0.45);
+    let cur = bestEditor.parentElement;
+    let outermostMatch = null;
+    let fallbackCard = null;
+
+    for (let depth = 0; depth < 9 && cur && cur !== document.body; depth++) {
+      if (cur.querySelector && cur.querySelector('[data-testid="user-message-content"]')) {
+        break;
+      }
+      if (cur.classList && cur.classList.contains('surface-composer')) {
+        break;
+      }
+      const r = cur.getBoundingClientRect();
+      if (r.height > maxCardH || r.width > edRect.width + 260) {
+        break;
+      }
+      if (r.height >= 40) {
+        fallbackCard = cur;
+        const cs = getComputedStyle(cur);
+        const radius = parseFloat(cs.borderTopLeftRadius || '0') || 0;
+        const borderW = parseFloat(cs.borderTopWidth || '0') || 0;
+        const boxShadow = cs.boxShadow && cs.boxShadow !== 'none';
+        if (radius >= 6 || borderW > 0 || boxShadow) {
+          outermostMatch = cur;
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return outermostMatch || fallbackCard;
+  }
+
+  function notifyHostMountState(isMounted) {
+    try {
+      document.documentElement.classList.toggle('agy-ub-mounted', Boolean(isMounted));
+      if (typeof window.__AGY_WP_SYNC_TRIGGER__ === 'function') {
+        window.__AGY_WP_SYNC_TRIGGER__();
+      }
+    } catch (_) {}
+  }
+
+  function unmountHost() {
+    state.pinned = false;
+    state.hovered = false;
+    if (state.fastPollTimer) {
+      clearInterval(state.fastPollTimer);
+      state.fastPollTimer = null;
+    }
+    if (state.host && state.host.parentElement) {
+      try { state.host.parentElement.removeChild(state.host); } catch (_) {}
+    }
+    notifyHostMountState(false);
+  }
+
+  function ensureMounted() {
+    if (state.disposed) return false;
+    if (!state.ubConfig.enabled) {
+      unmountHost();
+      return false;
+    }
+
+    const card = findComposerCard();
+    if (!card || !card.parentElement) {
+      notifyHostMountState(false);
+      return false;
+    }
+
+    if (!state.host) {
+      const stale = document.getElementById(HOST_ID);
+      if (stale && stale.parentElement) {
+        try { stale.parentElement.removeChild(stale); } catch (_) {}
+      }
+      const host = document.createElement('div');
+      host.id = HOST_ID;
+      host.setAttribute('data-agy-usage-bar', '1');
+      const shadow = host.attachShadow({ mode: 'open' });
+      state.host = host;
+      state.shadow = shadow;
+      state.refs = buildShadowUi(shadow);
+    }
+
+    if (card.previousElementSibling !== state.host) {
+      card.parentElement.insertBefore(state.host, card);
+    }
+    notifyHostMountState(true);
+    renderSnapshot();
+    return true;
+  }
+
+  function scheduleEnsureMount() {
+    if (state.disposed || state.mountTimer) return;
+    state.mountTimer = setTimeout(() => {
+      state.mountTimer = null;
+      if (state.disposed) return;
+      if (!state.ubConfig.enabled) {
+        unmountHost();
+        return;
+      }
+      const wasMounted = isElementVisible(state.host);
+      const nowMounted = ensureMounted();
+      const curUrl = String(window.location.href || '');
+      const hasMsgs = !isBlankNewChat();
+      if (nowMounted && (!wasMounted || curUrl !== state.lastUrl || hasMsgs !== state.lastHasMessages)) {
+        state.lastUrl = curUrl;
+        state.lastHasMessages = hasMsgs;
+        refreshSnapshot(false);
+      }
+    }, 180);
+  }
+
+  const onDocClick = (e) => {
+    if (state.pinned && state.host && !state.host.contains(e.target)) {
+      state.pinned = false;
+      syncPopoverVisibility();
+    }
+  };
+
+  const onKeyDown = (e) => {
+    if (!state.ubConfig.enabled) return;
+    if (e && e.key === 'Escape' && state.pinned) {
+      state.pinned = false;
+      syncPopoverVisibility();
+      return;
+    }
+    if (e && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      const active = document.activeElement;
+      const role = active ? active.getAttribute('role') : '';
+      if (active && (active.getAttribute('data-lexical-editor') === 'true' || role === 'textbox' || role === 'combobox' || active.tagName === 'TEXTAREA')) {
+        setTimeout(() => refreshSnapshot(false), 1500);
+        setTimeout(() => refreshSnapshot(false), 3800);
+      }
+    }
+  };
+
+  function applyExternalConfig(nextFullCfg) {
+    if (state.disposed || !nextFullCfg || typeof nextFullCfg !== 'object') return;
+    const prevUb = state.ubConfig;
+    const prevHadQuota = (prevUb.showGemini || prevUb.showClaude) && (prevUb.showFiveHour || prevUb.showWeekly);
+    state.fullConfig = { ...state.fullConfig, ...nextFullCfg };
+    if (nextFullCfg.usageBar && typeof nextFullCfg.usageBar === 'object') {
+      state.fullConfig.usageBar = { ...(state.fullConfig.usageBar || {}), ...nextFullCfg.usageBar };
+    }
+    state.ubConfig = normalizeUsageBarCfg(state.fullConfig);
+
+    if (!state.ubConfig.enabled) {
+      unmountHost();
+      return;
+    }
+
+    const mounted = ensureMounted();
+    if (!prevUb.enabled && state.ubConfig.enabled && mounted) {
+      refreshSnapshot(false);
+      return;
+    }
+
+    const nowHasQuota = (state.ubConfig.showGemini || state.ubConfig.showClaude) &&
+      (state.ubConfig.showFiveHour || state.ubConfig.showWeekly);
+    if (!prevHadQuota && nowHasQuota && (!state.snapshot || !state.snapshot.quota || !state.snapshot.quota.groups)) {
+      refreshSnapshot(true);
+      return;
+    }
+
+    renderSnapshot();
+  }
+
+  function start() {
+    if (state.disposed) return;
+    if (state.ubConfig.enabled) {
+      ensureMounted();
+      state.lastUrl = String(window.location.href || '');
+      state.lastHasMessages = !isBlankNewChat();
+      refreshSnapshot(false);
+    } else {
+      notifyHostMountState(false);
+    }
+
+    if (typeof MutationObserver === 'function') {
+      if (document.body) {
+        state.observer = new MutationObserver(() => {
+          if (!state.ubConfig.enabled) return;
+          const hasMsgs = !isBlankNewChat();
+          if (!isElementVisible(state.host) || String(window.location.href || '') !== state.lastUrl || hasMsgs !== state.lastHasMessages) {
+            scheduleEnsureMount();
+          }
+        });
+        state.observer.observe(document.body, { childList: true, subtree: true });
+      }
+      if (document.documentElement) {
+        state.rootAttrObserver = new MutationObserver(() => {
+          if (!state.disposed && state.ubConfig.enabled && state.host) {
+            state.host.setAttribute('data-theme', detectDarkTheme() ? 'dark' : 'light');
+            state.host.setAttribute('data-wp-active', detectWallpaperActive() ? '1' : '0');
+          }
+        });
+        state.rootAttrObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['class', 'data-theme', 'data-color-mode'],
+        });
+      }
+    }
+
+    window.addEventListener('resize', scheduleEnsureMount, { passive: true });
+    document.addEventListener('click', onDocClick, true);
+    window.addEventListener('keydown', onKeyDown, true);
+
+    state.pollTimer = setInterval(() => {
+      if (document.hidden || state.disposed || !state.ubConfig.enabled) return;
+      ensureMounted();
+      refreshSnapshot(false);
+    }, 4000);
+  }
+
+  function destroy() {
+    state.disposed = true;
+    if (state.hoverOpenTimer) clearTimeout(state.hoverOpenTimer);
+    if (state.hoverCloseTimer) clearTimeout(state.hoverCloseTimer);
+    if (state.fastPollTimer) clearInterval(state.fastPollTimer);
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    if (state.mountTimer) clearTimeout(state.mountTimer);
+    if (state.observer) {
+      try { state.observer.disconnect(); } catch (_) {}
+      state.observer = null;
+    }
+    if (state.rootAttrObserver) {
+      try { state.rootAttrObserver.disconnect(); } catch (_) {}
+      state.rootAttrObserver = null;
+    }
+    window.removeEventListener('resize', scheduleEnsureMount);
+    document.removeEventListener('click', onDocClick, true);
+    window.removeEventListener('keydown', onKeyDown, true);
+    if (window.__AGY_USAGE_BAR_APPLY__ === applyExternalConfig) {
+      delete window.__AGY_USAGE_BAR_APPLY__;
+    }
+    unmountHost();
+    state.host = null;
+    state.shadow = null;
+    state.refs = null;
+  }
+
+  window.__AGY_USAGE_BAR_VER__ = USAGE_BAR_VER;
+  window.__AGY_USAGE_BAR_APPLY__ = applyExternalConfig;
+  window.__AGY_USAGE_BAR_INST__ = {
+    destroy,
+    onReconnect() {
+      if (state.ubConfig.enabled) {
+        ensureMounted();
+        refreshSnapshot(false);
+      }
+    },
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  } else {
+    start();
+  }
+})();
