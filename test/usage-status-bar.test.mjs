@@ -34,7 +34,6 @@ test('sanitizeUsageBarConfig, parseQuotaTsv and model helpers handle edge cases 
     contextWarnAtK: 400,
   });
   assert.equal(cfg.enabled, false);
-  assert.equal(cfg.style, 'glass');
   assert.equal(cfg.showClaude, false);
   assert.equal(cfg.showContextWarning, false);
   assert.equal(cfg.contextLimitK, 512);
@@ -42,8 +41,7 @@ test('sanitizeUsageBarConfig, parseQuotaTsv and model helpers handle edge cases 
   assert.equal(sanitizeUsageBarConfig({ contextLimitK: 99999 }).contextLimitK, 2048);
   assert.equal(sanitizeUsageBarConfig({ contextWarnAtK: 10 }).contextWarnAtK, 50);
   assert.equal(cfg.showGemini, DEFAULT_USAGE_BAR_CONFIG.showGemini);
-  assert.equal(sanitizeUsageBarConfig({ style: 'minimal' }).style, 'transparent');
-  assert.equal(sanitizeUsageBarConfig({ style: 'capsule' }).style, 'glass');
+  assert.equal('style' in cfg, false);
 
   const tsv = [
     'Gemini Models\tWeekly Limit Remaining\t89%\t2026-12-27T08:23:40Z',
@@ -196,9 +194,14 @@ async function exerciseUsageBarAndPanel() {
     const wpShadow = document.querySelector('#agy-wp-host')?.shadowRoot;
     const ubHost = document.querySelector('#agy-usage-status-bar');
     check(Boolean(wpShadow && ubHost && ubHost.shadowRoot), 'both wallpaper host and usage status bar mounted');
-    // Verify mounting inside .surface-composer right above .surface-composer-card (keeps official snow on top)
-    check(ubHost.parentElement?.id === 'composerOuter' && ubHost.nextElementSibling?.id === 'composerCard', 'status bar mounted cleanly inside .surface-composer above .surface-composer-card');
-    check(ubHost.getAttribute('data-style') === 'glass', 'default glass style applied');
+    // Verify mounting OUTSIDE .surface-composer right above it with tight 1px gap (25px transparent bar, snow sits directly behind bar text)
+    check(ubHost.parentElement?.id === 'composerWrap' && ubHost.nextElementSibling?.id === 'composerOuter', 'status bar mounted cleanly outside above .surface-composer');
+    const barCs = getComputedStyle(ubHost.shadowRoot.querySelector('.bar'));
+    const barRect = ubHost.shadowRoot.querySelector('.bar').getBoundingClientRect();
+    const compRect = document.getElementById('composerOuter').getBoundingClientRect();
+    check(Math.round(barRect.height) === 25, 'status bar height is 25px');
+    check(Math.round(compRect.top - barRect.bottom) === 1, 'status bar gap above composer is 1px');
+    check(barCs.backgroundColor === 'rgba(0, 0, 0, 0)', 'status bar is transparent at rest');
     check(ubHost.getAttribute('data-wp-active') === '1', 'status bar detects active wallpaper frosted-glass mode');
     check(wpShadow.getElementById('triggerBtn').style.display === 'none', 'redundant bottom-right trigger auto-hidden while status bar is mounted');
 
@@ -227,21 +230,23 @@ async function exerciseUsageBarAndPanel() {
     await wait(80);
     check(wpShadow.getElementById('bodyArea').textContent.includes('已就绪 v1.5.19'), 'panel reflects installed agy CLI version');
 
-    // Switch style to transparent and enable context token count; confirm multi-pool side-by-side toggle is removed
+    // Confirm removed style switcher & multi-pool side-by-side toggle stay gone; enable context token count
+    check(!wpShadow.getElementById('ubStyleGrid'), 'permanent glass style switcher removed cleanly');
     check(!wpShadow.getElementById('ubScopePills'), 'side-by-side quota scope toggle removed cleanly');
-    wpShadow.querySelector('[data-style="transparent"]').click();
-    await wait(40);
-    check(ubHost.getAttribute('data-style') === 'transparent', 'live style switch to transparent');
 
     wpShadow.querySelector('[data-ubkey="showContextTokens"]').click();
     await wait(120);
 
-    // Force bar refresh after agy install: bar shows active Gemini quota on single line, popover shows both Gemini & Claude
+    // Force bar refresh after agy install: left has metrics only (no redundant Gemini label), right has official brand icon + model name
     window.__AGY_USAGE_BAR_INST__.onReconnect();
     await wait(120);
     const barText = ubShadow.querySelector('.bar').textContent;
+    const itemsEl = ubShadow.querySelector('.items');
+    const modelTxtEl = ubShadow.querySelector('.right .model-txt');
     const popText = ubShadow.querySelector('.popover').textContent;
-    check(barText.includes('Gemini') && barText.includes('61%'), 'Gemini quota rendered on bar');
+    check(!itemsEl.querySelector('.pool-label'), 'left side has no redundant brand icon+label');
+    check(Boolean(modelTxtEl && modelTxtEl.querySelector('.brand-ico')), 'right side model label prepends official brand icon');
+    check(barText.includes('61%') && barText.includes('Gemini 4 Carbon'), 'active quota percentage and model name rendered on bar');
     check(!barText.includes('Claude'), 'bar stays single-line following active Gemini model');
     check(popText.includes('Claude') && !popText.includes('GPT') && popText.includes('92%'), 'popover displays Claude quota cleanly without GPT');
     check(barText.includes('180.0K'), 'optional context token count chip rendered on bar');
@@ -298,7 +303,8 @@ test('status bar and wallpaper panel usage tab sync styles, toggles, theme and a
       '<main id="root" style="padding:24px;">',
       '  <div data-testid="user-message-content">Hello</div>',
       '  <div id="composerWrap" style="max-width:720px;margin-top:220px;">',
-      '    <div id="composerOuter" class="surface-composer">',
+      '    <div id="composerOuter" class="surface-composer" style="position:relative;">',
+      '      <div class="pointer-events-none" style="position:absolute;inset:0;z-index:2;pointer-events:none;"><canvas width="640" height="120" style="position:absolute;top:-100px;left:0;width:640px;height:120px;"></canvas></div>',
       '      <div id="composerCard" class="surface-composer-card" style="border-radius:18px;border:1px solid rgba(0,0,0,0.12);background:rgb(250,250,250);padding:12px;height:84px;">',
       '        <div data-lexical-editor="true" contenteditable="true" role="textbox" style="width:640px;height:36px;">Prompt</div>',
       '      </div>',

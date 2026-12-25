@@ -38,8 +38,8 @@ if (typeof globalThis.WebSocket !== 'function') {
 }
 
 const API_TOKEN = crypto.randomBytes(24).toString('hex');
-const INJECT_VERSION = 22;
-const USAGE_BAR_INJECT_VERSION = 10;
+const INJECT_VERSION = 24;
+const USAGE_BAR_INJECT_VERSION = 13;
 const CLIENT_SESSION = crypto.randomUUID();
 
 const __filename = fileURLToPath(import.meta.url);
@@ -47,9 +47,9 @@ const __dirname = path.dirname(__filename);
 const APP_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
-    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.3.0';
+    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.3.1';
   } catch {
-    return '1.3.0';
+    return '1.3.1';
   }
 })();
 const updateChecker = createUpdateChecker({ currentVersion: APP_VERSION });

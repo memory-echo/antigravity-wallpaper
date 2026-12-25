@@ -2,8 +2,8 @@
   const boot = window.__AGY_WP_BOOTSTRAP__ || {};
   const SERVER_URL = boot.serverUrl || 'http://127.0.0.1:17823';
   const API_TOKEN = boot.apiToken || '';
-  const APP_VERSION = boot.version || '1.3.0';
-  const INJECT_VERSION = 22;
+  const APP_VERSION = boot.version || '1.3.1';
+  const INJECT_VERSION = 24;
 
   function apiHeaders(extra = {}) {
     return API_TOKEN ? { 'X-Agy-Token': API_TOKEN, ...extra } : { ...extra };
@@ -36,7 +36,6 @@
 
   const DEFAULT_USAGE_BAR = {
     enabled: true,
-    style: 'glass',
     hideFloatingButton: true,
     showContext: true,
     showContextTokens: false,
@@ -3713,14 +3712,9 @@
     const box = document.createElement('div');
     box.className = 'splash-box';
 
-    // Card 1: Master switch & visual style
+    // Card 1: Master switch & trigger visibility
     const styleCard = document.createElement('div');
     styleCard.className = 'splash-card';
-    const curStyle = (ub.style === 'transparent' || ub.style === 'minimal') ? 'transparent' : 'glass';
-    const stylesMeta = [
-      { key: 'glass', name: '磨砂玻璃', desc: '全宽纤薄全圆角雾面玻璃，悬停柔和微暗' },
-      { key: 'transparent', name: '全透明', desc: '平时纯字融入壁纸，悬停渐现微暗磨砂' },
-    ];
     styleCard.innerHTML = `
       <div class="row-between">
         <span>启用输入框上方状态条</span>
@@ -3731,15 +3725,7 @@
         <button class="switch ${ub.hideFloatingButton ? 'on' : ''}" id="ubHideTriggerSwitch" type="button" role="switch" aria-checked="${ub.hideFloatingButton ? 'true' : 'false'}" aria-label="隐藏或显示右下角悬浮壁纸按钮"></button>
       </div>
       <div class="sub-note">
-        与输入框共享雾面磨砂材质并避让官方节日特效；关闭状态条或离开对话页时右下角按钮会自动恢复。
-      </div>
-      <div class="ub-style-grid" id="ubStyleGrid">
-        ${stylesMeta.map((s) => `
-          <button class="ub-style-btn ${curStyle === s.key ? 'active' : ''}" data-style="${s.key}" type="button">
-            <span class="ub-style-name">${s.name}</span>
-            <span class="ub-style-desc">${s.desc}</span>
-          </button>
-        `).join('')}
+        平时全透明融入壁纸与官方落雪特效，鼠标悬停时渐现磨砂玻璃并展开详情浮窗；关闭状态条或离开对话页时右下角按钮会自动恢复。
       </div>
     `;
     box.appendChild(styleCard);
@@ -3881,11 +3867,6 @@
     });
     shadow.getElementById('ubHideTriggerSwitch')?.addEventListener('click', () => {
       saveUsageBarPatch({ hideFloatingButton: !ub.hideFloatingButton }, true);
-    });
-    shadow.getElementById('ubStyleGrid')?.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-style]');
-      if (!btn) return;
-      saveUsageBarPatch({ style: btn.dataset.style }, true);
     });
     const onChipClick = (e) => {
       const btn = e.target.closest('[data-ubkey]');

@@ -32,7 +32,6 @@
   "dismissedUpdateVersion": "",
   "usageBar": {
     "enabled": true,
-    "style": "glass",
     "hideFloatingButton": true,
     "showContext": true,
     "showContextTokens": false,

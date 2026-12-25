@@ -3,7 +3,7 @@
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   if (window !== window.top) return;
 
-  const USAGE_BAR_VER = 10;
+  const USAGE_BAR_VER = 13;
   const existing = window.__AGY_USAGE_BAR_INST__;
   if (existing && window.__AGY_USAGE_BAR_VER__ === USAGE_BAR_VER) {
     if (window.__AGY_WP_BOOTSTRAP__?.config && typeof window.__AGY_USAGE_BAR_APPLY__ === 'function') {
@@ -24,7 +24,6 @@
 
   const DEFAULT_USAGE_BAR = {
     enabled: true,
-    style: 'glass', // 'glass' (磨砂玻璃) | 'transparent' (全透明)
     hideFloatingButton: true,
     showContext: true,
     showContextTokens: false,
@@ -44,10 +43,6 @@
     const root = rawCfg && typeof rawCfg === 'object' ? rawCfg : {};
     const src = root.usageBar && typeof root.usageBar === 'object' ? root.usageBar : {};
     const boolOr = (k) => (src[k] === undefined ? DEFAULT_USAGE_BAR[k] : Boolean(src[k]));
-    let rawStyle = src.style;
-    if (rawStyle === 'capsule' || rawStyle === 'island' || rawStyle === 'docked') rawStyle = 'glass';
-    if (rawStyle === 'minimal') rawStyle = 'transparent';
-    const style = rawStyle === 'transparent' ? 'transparent' : 'glass';
     const rawLimit = Number(src.contextLimitK);
     const contextLimitK = Number.isFinite(rawLimit)
       ? (rawLimit <= 0 ? 0 : Math.min(2048, Math.max(64, Math.round(rawLimit))))
@@ -58,7 +53,6 @@
       : DEFAULT_USAGE_BAR.contextWarnAtK;
     return {
       enabled: boolOr('enabled'),
-      style,
       hideFloatingButton: boolOr('hideFloatingButton'),
       showContext: boolOr('showContext'),
       showContextTokens: boolOr('showContextTokens'),
@@ -414,8 +408,9 @@
   function buildShadowUi(shadow) {
     const style = document.createElement('style');
     style.textContent = `
-      /* Keep z-index: auto on :host so .bar (z-index: 1) stays below official holiday snow (z-index: 2)
-         while .popover (z-index: 60) floats cleanly above everything when open! */
+      /* Keep z-index: auto on :host so .bar (z-index: 3) sits above official holiday snow (z-index: 2)
+         — making snowdrift and falling snow sit right behind the transparent bar's text —
+         while .popover (z-index: 60) floats cleanly above everything when open. */
       :host {
         display: block;
         position: relative;
@@ -555,24 +550,24 @@
         font-family: inherit;
       }
 
-      /* Crisp 2px breathing gap separating the slim status pill from the composer card */
+      /* Crisp 1px gap right above the composer so snowdrift & falling snow sit naturally behind the bar */
       .wrap {
         position: relative;
         width: 100%;
-        padding-bottom: 2px;
+        padding-bottom: 1px;
       }
 
-      /* Full-width, 24px slim, true full-pill (9999px) frosted-glass bar */
+      /* Full-width, 25px slim, true full-pill (9999px) bar: transparent at rest, frosted glass on hover */
       .bar {
         position: relative;
-        z-index: 1;
+        z-index: 3;
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 12px;
         width: 100%;
-        height: 24px;
-        min-height: 24px;
+        height: 25px;
+        min-height: 25px;
         padding: 0 12px;
         border-radius: 9999px;
         font-size: 11.4px;
@@ -582,18 +577,20 @@
         user-select: none;
         color: var(--ub-text-sub);
         text-shadow: var(--ub-text-halo);
-        background: var(--ub-bar-bg);
-        backdrop-filter: blur(var(--agy-blur, 14px)) saturate(1.3);
-        -webkit-backdrop-filter: blur(var(--agy-blur, 14px)) saturate(1.3);
-        border: 1px solid var(--ub-bar-border);
-        box-shadow: var(--ub-specular), var(--ub-bar-shadow);
-        transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+        background: transparent;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        border: 1px solid transparent;
+        box-shadow: none;
+        transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, backdrop-filter 0.18s ease;
       }
       .bar:hover,
       .bar.is-open {
         background: var(--ub-bar-bg-hover);
-        border-color: var(--ub-bar-border-hover);
+        border-color: var(--ub-bar-border);
         box-shadow: var(--ub-specular), var(--ub-bar-shadow-hover);
+        backdrop-filter: blur(var(--agy-blur, 14px)) saturate(1.3);
+        -webkit-backdrop-filter: blur(var(--agy-blur, 14px)) saturate(1.3);
       }
       .bar.is-pinned {
         border-color: color-mix(in oklab, var(--ub-primary) 42%, var(--ub-bar-border-hover));
@@ -601,23 +598,6 @@
       .bar:focus-visible {
         outline: 2px solid var(--ub-focus);
         outline-offset: 2px;
-      }
-
-      /* Transparent preset: invisible borderless idle, smoky frosted pill on hover */
-      :host([data-style="transparent"]) .bar {
-        background: transparent;
-        border-color: transparent;
-        box-shadow: none;
-        backdrop-filter: none;
-        -webkit-backdrop-filter: none;
-      }
-      :host([data-style="transparent"]) .bar:hover,
-      :host([data-style="transparent"]) .bar.is-open {
-        background: var(--ub-bar-bg-hover);
-        border-color: var(--ub-bar-border);
-        box-shadow: var(--ub-specular), var(--ub-bar-shadow-hover);
-        backdrop-filter: blur(var(--agy-blur, 14px)) saturate(1.3);
-        -webkit-backdrop-filter: blur(var(--agy-blur, 14px)) saturate(1.3);
       }
 
       .items {
@@ -1219,12 +1199,35 @@
     return list;
   }
 
+  function detectComposerSelectedModel() {
+    try {
+      const el = document.querySelector('.surface-composer [data-testid="model-selector-trigger-label"], [data-testid="model-selector-trigger-label"]');
+      const txt = el && el.textContent ? el.textContent.trim() : '';
+      if (!txt) return { label: '', family: '' };
+      const low = txt.toLowerCase();
+      const family = low.includes('claude') ? 'claude' : 'gemini';
+      return { label: txt, family };
+    } catch (_) {
+      return { label: '', family: '' };
+    }
+  }
+
+  function resolveActiveBrand(snap) {
+    const ac = snap && snap.context;
+    if (ac && !ac.isNewChat && ac.modelFamily) {
+      return ac.modelFamily === 'claude' ? 'claude' : 'gemini';
+    }
+    const sel = detectComposerSelectedModel();
+    if (sel.family) return sel.family;
+    return ac && ac.modelFamily === 'claude' ? 'claude' : 'gemini';
+  }
+
   function selectBarPools(allEnabledPools, snap) {
     if (allEnabledPools.length <= 1) {
       return allEnabledPools;
     }
-    const family = snap && snap.context && snap.context.modelFamily ? snap.context.modelFamily : 'gemini';
-    if (family === 'claude' || family === 'gpt') {
+    const family = resolveActiveBrand(snap);
+    if (family === 'claude') {
       const m = allEnabledPools.find((p) => p.key === 'claude');
       return m ? [m] : [allEnabledPools[0]];
     }
@@ -1612,7 +1615,6 @@
     state.host.style.setProperty('--ub-host-font', detectHostFontFamily());
     state.host.setAttribute('data-theme', detectDarkTheme() ? 'dark' : 'light');
     state.host.setAttribute('data-wp-active', detectWallpaperActive() ? '1' : '0');
-    state.host.setAttribute('data-style', ub.style || 'glass');
 
     const { items, right } = state.refs;
     items.replaceChildren();
@@ -1627,7 +1629,7 @@
     const wantsAnyQuota = (ub.showGemini || ub.showClaude) && (ub.showFiveHour || ub.showWeekly);
     let leftCount = 0;
 
-    // 1. Quota items on left (always follows active model so bar stays sleek single-line)
+    // 1. Quota metrics on left (clean — brand icon now lives next to model name on the right)
     if (wantsAnyQuota && depStatus === 'installed') {
       const allEnabled = buildEnabledPools(snap, ub);
       const visiblePools = selectBarPools(allEnabled, snap);
@@ -1640,14 +1642,6 @@
         }
         const pGroup = document.createElement('span');
         pGroup.className = 'pool-group';
-
-        const pLbl = document.createElement('span');
-        pLbl.className = 'pool-label';
-        pLbl.appendChild(createBrandIconSvg(pool.brand));
-        const pTxt = document.createElement('span');
-        pTxt.textContent = pool.label;
-        pLbl.appendChild(pTxt);
-        pGroup.appendChild(pLbl);
 
         if (ub.showFiveHour) {
           const fiveData = pool.data && pool.data.fiveH;
@@ -1779,6 +1773,8 @@
     if (ub.showModelName && ac && ac.modelLabel) {
       const mTxt = document.createElement('span');
       mTxt.className = 'model-txt';
+      const activeBrand = resolveActiveBrand(snap);
+      mTxt.appendChild(createBrandIconSvg(activeBrand));
       const mLabel = document.createElement('span');
       mLabel.textContent = ac.modelLabel;
       const dot = document.createElement('span');
@@ -1936,16 +1932,21 @@
     return bestEditor;
   }
 
-  // Mount INSIDE .surface-composer right before .surface-composer-card so official holiday
-  // overlays (like Christmas snow at z-[2] along .surface-composer's top edge) naturally rest
-  // ON TOP of the status bar without ever being occluded!
-  function findComposerCard() {
+  // Mount OUTSIDE .surface-composer (immediately above it with a tight 2px gap) so New Chat
+  // controls ("此计算机 / 无项目") stay grouped with the composer card, while transparent default
+  // + z-index: 3 let seasonal snowdrift and falling snow sit right behind the bar's text.
+  function findComposerAnchor() {
+    const outerComposer = document.querySelector('.surface-composer');
+    if (outerComposer && isElementVisible(outerComposer)) {
+      return outerComposer;
+    }
+
     const innerCard = document.querySelector('.surface-composer-card');
     if (innerCard && isElementVisible(innerCard)) {
       return innerCard;
     }
 
-    const tagged = document.querySelector('[data-agy-zone="composer"]:not(.surface-composer)');
+    const tagged = document.querySelector('[data-agy-zone="composer"]');
     if (tagged && isElementVisible(tagged)) {
       return tagged;
     }
@@ -1966,7 +1967,7 @@
         break;
       }
       if (cur.classList && cur.classList.contains('surface-composer')) {
-        break;
+        return cur;
       }
       const r = cur.getBoundingClientRect();
       if (r.height > maxCardH || r.width > edRect.width + 260) {
@@ -2016,8 +2017,8 @@
       return false;
     }
 
-    const card = findComposerCard();
-    if (!card || !card.parentElement) {
+    const anchor = findComposerAnchor();
+    if (!anchor || !anchor.parentElement) {
       notifyHostMountState(false);
       return false;
     }
@@ -2036,8 +2037,8 @@
       state.refs = buildShadowUi(shadow);
     }
 
-    if (card.previousElementSibling !== state.host) {
-      card.parentElement.insertBefore(state.host, card);
+    if (anchor.previousElementSibling !== state.host) {
+      anchor.parentElement.insertBefore(state.host, anchor);
     }
     notifyHostMountState(true);
     renderSnapshot();

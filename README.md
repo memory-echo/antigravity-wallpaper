@@ -75,7 +75,7 @@ Most IDE/app wallpaper tools only support static images or plain `.mp4` videos a
 | **Local Custom Wallpapers** | Drop `.mp4`, `.webm`, `.mov`, `.m4v`, `.gif`, `.png`, `.jpg`, `.jpeg`, `.webp` directly into `custom-wallpapers/` and apply immediately with HTTP Range streaming. |
 | **Smart Wallpaper Engine Integration** | Scans **all** Steam libraries across drives (modern & legacy `libraryfolders.vdf`), **defaults to the currently logged-in Steam account's subscriptions** (`appworkshop_431960.acf` + automatic rescue of frequently used shared wallpapers from WE `config.json`), filters unsubscribed orphans & broken folders, and includes a dedicated **Hidden** tab for per-wallpaper restore + built-in 18+ filtering. |
 | **Scene Wallpaper Conversion & Time-of-Day** | One-click conversion of Wallpaper Engine **Scene** wallpapers into seamless looping `.mp4` (using `wallpaper64.exe` + FFmpeg), including automatic multi-slot **Morning / Day / Dusk / Night** extraction, real-time time-of-day switching, safe cancel confirmation, and zero-residue temp cleanup. |
-| **Adaptive Glass Context & Quota Status Bar** | Full-width slim full-pill (`9999px`) status bar in **Frosted Glass / Transparent** styles that harmonizes seamlessly with the composer (preserving official holiday effects without occlusion, auto-adapting across Light/Dark themes and wallpapers, and unifying panel entry inside the hover popover while auto-hiding the redundant corner button). Includes a master toggle plus per-metric switches for **Context Window, Token Count, Cache Hit Rate, Model Badge, and Gemini / Claude 5h & Weekly Quotas**, with built-in `agy` CLI detection, one-click auto-install, and browser OAuth refresh. |
+| **Adaptive Context & Quota Status Bar** | Slim `25px` full-pill (`9999px`) status bar perched cleanly above the composer: transparent at rest so wallpapers and official holiday snowfall shine behind the metrics without occlusion, smoothly turning into frosted glass on hover with a matching glass detail popover (unifying panel entry and auto-hiding the redundant corner button). Includes a master toggle plus per-metric switches for **Context Window, Token Count, Cache Hit Rate, Custom Limit & Warning Threshold, Official-Icon Model Label, and Gemini / Claude 5h & Weekly Quotas**, with built-in `agy` CLI detection, one-click auto-install, and browser OAuth refresh. |
 | **Optional DIY Parallel Splash Screen** | Disabled by default so new users get zero surprise popups. Turn it on anytime in the **Splash** tab to play your own `.mp4 / .wmv / .mov` video (or the built-in minimalist sparkle animation) in parallel while Antigravity cold-starts, with multi-monitor DWM 1:1 window tracking. |
 
 ---
@@ -222,7 +222,7 @@ The sensitive-content filter also covers converted Scenes and their thumbnails. 
 - `workshopDir`: custom Steam Workshop `431960` folder path (leave empty for auto-detection across all Steam libraries)
 - `cdpPort` / `serverPort`: customize local ports if `9222` or `17823` conflicts with another tool
 - `checkUpdates`: `true` (default) to silently check GitHub Releases for newer versions and show a dismissible banner inside the panel; set `false` to disable completely
-- `usageBar`: full status bar configuration (`enabled`, `style`: `glass` | `transparent`, `hideFloatingButton`, per-metric toggles, `contextLimitK` with `0` for auto, and `contextWarnAtK`)
+- `usageBar`: full status bar configuration (`enabled`, `hideFloatingButton`, per-metric toggles, `contextLimitK` with `0` for auto, and `contextWarnAtK`)
 
 ---
 
