@@ -2,8 +2,8 @@
   const boot = window.__AGY_WP_BOOTSTRAP__ || {};
   const SERVER_URL = boot.serverUrl || 'http://127.0.0.1:17823';
   const API_TOKEN = boot.apiToken || '';
-  const APP_VERSION = boot.version || '1.3.1';
-  const INJECT_VERSION = 24;
+  const APP_VERSION = boot.version || '1.3.2';
+  const INJECT_VERSION = 25;
 
   function apiHeaders(extra = {}) {
     return API_TOKEN ? { 'X-Agy-Token': API_TOKEN, ...extra } : { ...extra };
@@ -37,6 +37,8 @@
   const DEFAULT_USAGE_BAR = {
     enabled: true,
     hideFloatingButton: true,
+    overlapMode: 'fade',
+    idleOpacity: 0.45,
     showContext: true,
     showContextTokens: false,
     showCacheHit: false,
@@ -3712,9 +3714,18 @@
     const box = document.createElement('div');
     box.className = 'splash-box';
 
-    // Card 1: Master switch & trigger visibility
+    // Card 1: Master switch, trigger visibility & overlap behavior
     const styleCard = document.createElement('div');
     styleCard.className = 'splash-card';
+    const curOverlap = (ub.overlapMode === 'watermark' || ub.overlapMode === 'reserved') ? ub.overlapMode : 'fade';
+    const idleOp = Math.min(0.85, Math.max(0.2, Number(ub.idleOpacity) || 0.45));
+    const idlePct = Math.round(idleOp * 100);
+    const overlapMeta = [
+      { key: 'fade', label: '正文渐隐', note: '状态条不占正文高度；底部重叠区正文平滑渐隐退作背景，状态条保持清晰、不生硬截断。' },
+      { key: 'watermark', label: '水印背景', note: '正文与代码 100% 清晰穿透到底部；状态条平时淡化退作背景，悬停瞬间恢复清晰并转为磨砂玻璃。' },
+      { key: 'reserved', label: '独立占位', note: '状态条单独占一行，与正文彻底错开互不叠加，平时全透明融入壁纸与落雪。' },
+    ];
+    const activeOverlapInfo = overlapMeta.find((m) => m.key === curOverlap) || overlapMeta[0];
     styleCard.innerHTML = `
       <div class="row-between">
         <span>启用输入框上方状态条</span>
@@ -3724,8 +3735,21 @@
         <span>隐藏右下角悬浮壁纸按钮（由浮窗进入面板）</span>
         <button class="switch ${ub.hideFloatingButton ? 'on' : ''}" id="ubHideTriggerSwitch" type="button" role="switch" aria-checked="${ub.hideFloatingButton ? 'true' : 'false'}" aria-label="隐藏或显示右下角悬浮壁纸按钮"></button>
       </div>
+      <div class="row-between">
+        <span>与正文重叠方式</span>
+        <div class="pill-group" id="ubOverlapPills">
+          ${overlapMeta.map((m) => `
+            <button class="pill-btn ${curOverlap === m.key ? 'active' : ''}" data-overlap="${m.key}" type="button">${m.label}</button>
+          `).join('')}
+        </div>
+      </div>
+      ${curOverlap === 'watermark' ? `
+      <div class="slider-item">
+        <div class="slider-label"><span>状态条静止浓度（悬停自动恢复清晰）</span><span id="ubIdleOpVal">${idlePct}%</span></div>
+        <input id="ubRngIdleOp" type="range" min="0.2" max="0.85" step="0.05" value="${idleOp}" />
+      </div>` : ''}
       <div class="sub-note">
-        平时全透明融入壁纸与官方落雪特效，鼠标悬停时渐现磨砂玻璃并展开详情浮窗；关闭状态条或离开对话页时右下角按钮会自动恢复。
+        ${activeOverlapInfo.note} 关闭状态条或离开对话页时右下角按钮会自动恢复。
       </div>
     `;
     box.appendChild(styleCard);
@@ -3868,6 +3892,26 @@
     shadow.getElementById('ubHideTriggerSwitch')?.addEventListener('click', () => {
       saveUsageBarPatch({ hideFloatingButton: !ub.hideFloatingButton }, true);
     });
+    shadow.getElementById('ubOverlapPills')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-overlap]');
+      if (!btn) return;
+      saveUsageBarPatch({ overlapMode: btn.dataset.overlap }, true);
+    });
+    const rngIdleOp = shadow.getElementById('ubRngIdleOp');
+    const lblIdleOp = shadow.getElementById('ubIdleOpVal');
+    if (rngIdleOp) {
+      rngIdleOp.addEventListener('input', () => {
+        const v = Math.round(Math.min(0.85, Math.max(0.2, Number(rngIdleOp.value) || 0.45)) * 100) / 100;
+        if (lblIdleOp) lblIdleOp.textContent = `${Math.round(v * 100)}%`;
+        const cur = { ...DEFAULT_USAGE_BAR, ...(state.config.usageBar || {}), idleOpacity: v };
+        state.config = { ...state.config, usageBar: cur };
+        try { window.__AGY_USAGE_BAR_APPLY__?.(state.config); } catch {}
+      });
+      rngIdleOp.addEventListener('change', () => {
+        const v = Math.round(Math.min(0.85, Math.max(0.2, Number(rngIdleOp.value) || 0.45)) * 100) / 100;
+        saveUsageBarPatch({ idleOpacity: v }, true);
+      });
+    }
     const onChipClick = (e) => {
       const btn = e.target.closest('[data-ubkey]');
       if (!btn) return;

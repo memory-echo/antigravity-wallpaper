@@ -42,6 +42,13 @@ test('sanitizeUsageBarConfig, parseQuotaTsv and model helpers handle edge cases 
   assert.equal(sanitizeUsageBarConfig({ contextWarnAtK: 10 }).contextWarnAtK, 50);
   assert.equal(cfg.showGemini, DEFAULT_USAGE_BAR_CONFIG.showGemini);
   assert.equal('style' in cfg, false);
+  assert.equal(cfg.overlapMode, 'fade');
+  assert.equal(cfg.idleOpacity, 0.45);
+  assert.equal(sanitizeUsageBarConfig({ overlapMode: 'watermark', idleOpacity: 0.35 }).overlapMode, 'watermark');
+  assert.equal(sanitizeUsageBarConfig({ overlapMode: 'watermark', idleOpacity: 0.35 }).idleOpacity, 0.35);
+  assert.equal(sanitizeUsageBarConfig({ overlapMode: 'reserved', idleOpacity: 5 }).idleOpacity, 0.85);
+  assert.equal(sanitizeUsageBarConfig({ overlapMode: 'bad', idleOpacity: 0.01 }).overlapMode, 'fade');
+  assert.equal(sanitizeUsageBarConfig({ overlapMode: 'bad', idleOpacity: 0.01 }).idleOpacity, 0.2);
 
   const tsv = [
     'Gemini Models\tWeekly Limit Remaining\t89%\t2026-12-27T08:23:40Z',
@@ -194,14 +201,23 @@ async function exerciseUsageBarAndPanel() {
     const wpShadow = document.querySelector('#agy-wp-host')?.shadowRoot;
     const ubHost = document.querySelector('#agy-usage-status-bar');
     check(Boolean(wpShadow && ubHost && ubHost.shadowRoot), 'both wallpaper host and usage status bar mounted');
-    // Verify mounting OUTSIDE .surface-composer right above it with tight 1px gap (25px transparent bar, snow sits directly behind bar text)
+    // Verify default 'fade' mode: zero flow height, 25px bar, 1px gap, bottom fade mask applied to chat scroller
     check(ubHost.parentElement?.id === 'composerWrap' && ubHost.nextElementSibling?.id === 'composerOuter', 'status bar mounted cleanly outside above .surface-composer');
-    const barCs = getComputedStyle(ubHost.shadowRoot.querySelector('.bar'));
-    const barRect = ubHost.shadowRoot.querySelector('.bar').getBoundingClientRect();
+    const barEl = ubHost.shadowRoot.querySelector('.bar');
+    const barCs = getComputedStyle(barEl);
+    const barRect = barEl.getBoundingClientRect();
+    const hostRect = ubHost.getBoundingClientRect();
     const compRect = document.getElementById('composerOuter').getBoundingClientRect();
+    const scrollerEl = document.getElementById('chatScroller');
+    check(ubHost.getAttribute('data-overlap') === 'fade', 'default overlap mode is fade');
+    check(Math.round(hostRect.height) === 0, 'status bar host takes 0px flow height in fade mode');
     check(Math.round(barRect.height) === 25, 'status bar height is 25px');
     check(Math.round(compRect.top - barRect.bottom) === 1, 'status bar gap above composer is 1px');
     check(barCs.backgroundColor === 'rgba(0, 0, 0, 0)', 'status bar is transparent at rest');
+    check(Math.abs(parseFloat(barCs.opacity) - 1) < 0.05, 'status bar stays crisp in fade mode while bottom chat fades');
+    check(scrollerEl.getAttribute('data-agy-ub-fade') === '1', 'chat scroller receives smooth bottom fade mask in fade mode');
+    check(barCs.pointerEvents === 'none', 'empty bar space passes clicks/selection through to chat/code underneath');
+    check(getComputedStyle(ubHost.shadowRoot.querySelector('.items')).pointerEvents === 'auto', 'left metrics remain interactive for hover/click');
     check(ubHost.getAttribute('data-wp-active') === '1', 'status bar detects active wallpaper frosted-glass mode');
     check(wpShadow.getElementById('triggerBtn').style.display === 'none', 'redundant bottom-right trigger auto-hidden while status bar is mounted');
 
@@ -272,10 +288,31 @@ async function exerciseUsageBarAndPanel() {
     await wait(40);
     check(wpShadow.getElementById('triggerBtn').style.display === 'none', 'corner trigger hides again when hideFloatingButton turned on');
 
-    // Toggle master switch off -> unmounts status bar AND automatically restores corner trigger so user is never locked out
+    // Switch overlapMode across watermark (with live opacity slider), reserved (26px row), and back to fade
+    barEl.style.transition = 'none';
+    wpShadow.querySelector('#ubOverlapPills [data-overlap="watermark"]').click();
+    await wait(60);
+    check(ubHost.getAttribute('data-overlap') === 'watermark', 'live switch to watermark mode');
+    check(scrollerEl.getAttribute('data-agy-ub-fade') !== '1', 'watermark mode removes bottom fade mask so chat/code stay 100% sharp');
+    check(parseFloat(getComputedStyle(barEl).opacity) < 0.6, 'watermark mode dims status bar into ambient background');
+    check(Boolean(wpShadow.getElementById('ubRngIdleOp')), 'idle opacity slider appears in watermark mode');
+    barEl.style.transition = '';
+
+    wpShadow.querySelector('#ubOverlapPills [data-overlap="reserved"]').click();
+    await wait(60);
+    check(ubHost.getAttribute('data-overlap') === 'reserved', 'live switch to reserved mode');
+    check(Math.round(ubHost.getBoundingClientRect().height) === 26, 'reserved mode claims its own 26px row');
+    check(!wpShadow.getElementById('ubRngIdleOp'), 'idle opacity slider hides outside watermark mode');
+
+    wpShadow.querySelector('#ubOverlapPills [data-overlap="fade"]').click();
+    await wait(60);
+    check(ubHost.getAttribute('data-overlap') === 'fade' && scrollerEl.getAttribute('data-agy-ub-fade') === '1', 'switching back to fade restores bottom fade mask');
+
+    // Toggle master switch off -> unmounts status bar AND removes scroller fade mask AND restores corner trigger
     wpShadow.getElementById('ubMasterSwitch').click();
     await wait(50);
     check(!document.querySelector('#agy-usage-status-bar'), 'master switch off unmounts status bar');
+    check(scrollerEl.getAttribute('data-agy-ub-fade') !== '1', 'disabling status bar cleans up scroller fade mask');
     check(wpShadow.getElementById('triggerBtn').style.display === 'flex', 'corner trigger auto-restores as safety fallback when status bar disabled');
     wpShadow.getElementById('ubMasterSwitch').click();
     await wait(80);
@@ -300,9 +337,9 @@ test('status bar and wallpaper panel usage tab sync styles, toggles, theme and a
     page,
     [
       '<!doctype html><meta charset="utf-8"><title>UsageBar E2E</title><body style="margin:0;height:720px;display:flex;flex-direction:column;justify-content:flex-end;">',
-      '<main id="root" style="padding:24px;">',
-      '  <div data-testid="user-message-content">Hello</div>',
-      '  <div id="composerWrap" style="max-width:720px;margin-top:220px;">',
+      '<main id="root" style="padding:24px;display:flex;flex-direction:column;height:680px;">',
+      '  <div id="chatScroller" class="overflow-y-auto overscroll-y-none" style="flex:1;overflow-y:auto;min-height:0;"><div data-testid="user-message-content" style="height:900px;">Hello</div></div>',
+      '  <div id="composerWrap" style="max-width:720px;flex-shrink:0;">',
       '    <div id="composerOuter" class="surface-composer" style="position:relative;">',
       '      <div class="pointer-events-none" style="position:absolute;inset:0;z-index:2;pointer-events:none;"><canvas width="640" height="120" style="position:absolute;top:-100px;left:0;width:640px;height:120px;"></canvas></div>',
       '      <div id="composerCard" class="surface-composer-card" style="border-radius:18px;border:1px solid rgba(0,0,0,0.12);background:rgb(250,250,250);padding:12px;height:84px;">',

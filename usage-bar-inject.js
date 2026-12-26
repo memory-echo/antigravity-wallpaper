@@ -3,7 +3,7 @@
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   if (window !== window.top) return;
 
-  const USAGE_BAR_VER = 13;
+  const USAGE_BAR_VER = 16;
   const existing = window.__AGY_USAGE_BAR_INST__;
   if (existing && window.__AGY_USAGE_BAR_VER__ === USAGE_BAR_VER) {
     if (window.__AGY_WP_BOOTSTRAP__?.config && typeof window.__AGY_USAGE_BAR_APPLY__ === 'function') {
@@ -19,12 +19,15 @@
   }
 
   const HOST_ID = 'agy-usage-status-bar';
+  const SCROLLER_FADE_STYLE_ID = 'agy-ub-scroller-fade-style';
   const RING_R = 5.3;
   const RING_C = 2 * Math.PI * RING_R;
 
   const DEFAULT_USAGE_BAR = {
     enabled: true,
     hideFloatingButton: true,
+    overlapMode: 'fade', // 'fade' (正文底部渐隐) | 'watermark' (状态条淡化作水印背景) | 'reserved' (独立占位不重叠)
+    idleOpacity: 0.45, // 0.20..0.85, used in 'watermark' mode
     showContext: true,
     showContextTokens: false,
     showCacheHit: false,
@@ -43,6 +46,14 @@
     const root = rawCfg && typeof rawCfg === 'object' ? rawCfg : {};
     const src = root.usageBar && typeof root.usageBar === 'object' ? root.usageBar : {};
     const boolOr = (k) => (src[k] === undefined ? DEFAULT_USAGE_BAR[k] : Boolean(src[k]));
+    const rawOverlap = typeof src.overlapMode === 'string' ? src.overlapMode.trim().toLowerCase() : '';
+    const overlapMode = (rawOverlap === 'fade' || rawOverlap === 'watermark' || rawOverlap === 'reserved')
+      ? rawOverlap
+      : DEFAULT_USAGE_BAR.overlapMode;
+    const rawIdleOpacity = Number(src.idleOpacity);
+    const idleOpacity = Number.isFinite(rawIdleOpacity)
+      ? Math.round(Math.min(0.85, Math.max(0.2, rawIdleOpacity)) * 100) / 100
+      : DEFAULT_USAGE_BAR.idleOpacity;
     const rawLimit = Number(src.contextLimitK);
     const contextLimitK = Number.isFinite(rawLimit)
       ? (rawLimit <= 0 ? 0 : Math.min(2048, Math.max(64, Math.round(rawLimit))))
@@ -54,6 +65,8 @@
     return {
       enabled: boolOr('enabled'),
       hideFloatingButton: boolOr('hideFloatingButton'),
+      overlapMode,
+      idleOpacity,
       showContext: boolOr('showContext'),
       showContextTokens: boolOr('showContextTokens'),
       showCacheHit: boolOr('showCacheHit'),
@@ -113,6 +126,7 @@
     host: null,
     shadow: null,
     refs: null,
+    fadedScroller: null,
   };
 
   async function callUsageApi(subpath, payload, timeoutMs) {
@@ -408,15 +422,21 @@
   function buildShadowUi(shadow) {
     const style = document.createElement('style');
     style.textContent = `
-      /* Keep z-index: auto on :host so .bar (z-index: 3) sits above official holiday snow (z-index: 2)
-         — making snowdrift and falling snow sit right behind the transparent bar's text —
-         while .popover (z-index: 60) floats cleanly above everything when open. */
+      /* Zero layout height in overlay modes ('fade' / 'watermark') so the chat scroll pane extends
+         all the way down to .surface-composer without hard clipping; 'reserved' reserves its own row.
+         Keep z-index: auto on :host so .bar (z-index: 3) sits above holiday snow (z-index: 2)
+         while .popover (z-index: 60) floats cleanly above all. */
       :host {
         display: block;
         position: relative;
         z-index: auto;
         width: 100%;
+        height: 0;
+        overflow: visible;
+        pointer-events: none;
         font-family: var(--ub-host-font, inherit);
+        --ub-idle-opacity: 0.45;
+        --ub-idle-sat: 0.62;
 
         /* Vanilla Light Antigravity Defaults */
         --ub-text: #0f172a;
@@ -550,14 +570,36 @@
         font-family: inherit;
       }
 
-      /* Crisp 1px gap right above the composer so snowdrift & falling snow sit naturally behind the bar */
+      /* Overlay anchored 1px above .surface-composer (zero flow height in fade/watermark modes) */
       .wrap {
-        position: relative;
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
         width: 100%;
         padding-bottom: 1px;
+        pointer-events: none;
       }
 
-      /* Full-width, 25px slim, true full-pill (9999px) bar: transparent at rest, frosted glass on hover */
+      /* Reserved mode: bar claims its own 26px row so it never overlaps messages/code */
+      :host([data-overlap="reserved"]) {
+        height: auto;
+        pointer-events: auto;
+      }
+      :host([data-overlap="reserved"]) .wrap {
+        position: relative;
+        left: auto;
+        right: auto;
+        bottom: auto;
+        pointer-events: auto;
+      }
+      :host([data-overlap="reserved"]) .bar {
+        pointer-events: auto;
+      }
+
+      /* Full-width, 25px slim, true full-pill (9999px) bar:
+         transparent at rest (wakes to frosted glass on hover); in 'watermark' mode dims & softens
+         via --ub-idle-opacity / --ub-idle-sat so chat text & code remain the hero */
       .bar {
         position: relative;
         z-index: 3;
@@ -575,22 +617,38 @@
         font-variant-numeric: tabular-nums;
         cursor: pointer;
         user-select: none;
+        pointer-events: none;
         color: var(--ub-text-sub);
         text-shadow: var(--ub-text-halo);
+        opacity: 1;
+        filter: none;
         background: transparent;
         backdrop-filter: none;
         -webkit-backdrop-filter: none;
         border: 1px solid transparent;
         box-shadow: none;
-        transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, backdrop-filter 0.18s ease;
+        transition: opacity 0.18s ease, filter 0.18s ease, background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, backdrop-filter 0.18s ease;
+      }
+      :host([data-overlap="watermark"]) .bar {
+        opacity: var(--ub-idle-opacity, 0.45);
+        filter: saturate(var(--ub-idle-sat, 0.62));
+        text-shadow: none;
       }
       .bar:hover,
-      .bar.is-open {
+      .bar.is-open,
+      :host([data-overlap="watermark"]) .bar:hover,
+      :host([data-overlap="watermark"]) .bar.is-open {
+        opacity: 1;
+        filter: saturate(1);
+        text-shadow: var(--ub-text-halo);
         background: var(--ub-bar-bg-hover);
         border-color: var(--ub-bar-border);
         box-shadow: var(--ub-specular), var(--ub-bar-shadow-hover);
         backdrop-filter: blur(var(--agy-blur, 14px)) saturate(1.3);
         -webkit-backdrop-filter: blur(var(--agy-blur, 14px)) saturate(1.3);
+      }
+      .bar.is-open {
+        pointer-events: auto;
       }
       .bar.is-pinned {
         border-color: color-mix(in oklab, var(--ub-primary) 42%, var(--ub-bar-border-hover));
@@ -604,9 +662,11 @@
         display: flex;
         align-items: center;
         gap: 13px;
+        height: 100%;
         flex-wrap: nowrap;
         min-width: 0;
         overflow: hidden;
+        pointer-events: auto;
       }
       .pool-group {
         display: inline-flex;
@@ -706,10 +766,12 @@
         display: inline-flex;
         align-items: center;
         gap: 8px;
+        height: 100%;
         font-size: 11.2px;
         color: var(--ub-text-sub);
         white-space: nowrap;
         flex-shrink: 0;
+        pointer-events: auto;
       }
       .warn-chip {
         display: inline-flex;
@@ -1111,6 +1173,15 @@
 
     wrap.addEventListener('mouseenter', scheduleOpenPopover);
     wrap.addEventListener('mouseleave', scheduleClosePopover);
+
+    // Forward mouse wheel scrolling over the bar to the chat scroll container underneath
+    bar.addEventListener('wheel', (e) => {
+      const scroller = findChatScroller();
+      if (!scroller) return;
+      const mult = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? scroller.clientHeight : 1);
+      if (e.deltaY) scroller.scrollTop += e.deltaY * mult;
+      if (e.deltaX) scroller.scrollLeft += e.deltaX * mult;
+    }, { passive: true });
 
     const togglePin = (e) => {
       e.stopPropagation();
@@ -1612,9 +1683,15 @@
   function renderSnapshot() {
     if (state.disposed || !state.host || !state.refs) return;
     const ub = state.ubConfig;
+    const idleOp = Math.min(0.85, Math.max(0.2, Number(ub.idleOpacity) || 0.45));
+    const idleSat = Math.round((0.32 + 0.68 * idleOp) * 100) / 100;
     state.host.style.setProperty('--ub-host-font', detectHostFontFamily());
+    state.host.style.setProperty('--ub-idle-opacity', String(idleOp));
+    state.host.style.setProperty('--ub-idle-sat', String(idleSat));
     state.host.setAttribute('data-theme', detectDarkTheme() ? 'dark' : 'light');
     state.host.setAttribute('data-wp-active', detectWallpaperActive() ? '1' : '0');
+    state.host.setAttribute('data-overlap', ub.overlapMode || 'fade');
+    syncScrollerFadeMask();
 
     const { items, right } = state.refs;
     items.replaceChildren();
@@ -1997,9 +2074,71 @@
     } catch (_) {}
   }
 
+  function ensureScrollerFadeStyle() {
+    let el = document.getElementById(SCROLLER_FADE_STYLE_ID);
+    if (!el) {
+      el = document.createElement('style');
+      el.id = SCROLLER_FADE_STYLE_ID;
+      el.textContent = `
+        [data-agy-ub-fade="1"] {
+          -webkit-mask-image: linear-gradient(
+            to bottom,
+            rgba(0, 0, 0, 0) 0px,
+            rgba(0, 0, 0, 1) 28px,
+            rgba(0, 0, 0, 1) calc(100% - 34px),
+            rgba(0, 0, 0, 0.14) calc(100% - 6px),
+            rgba(0, 0, 0, 0.04) 100%
+          ) !important;
+          mask-image: linear-gradient(
+            to bottom,
+            rgba(0, 0, 0, 0) 0px,
+            rgba(0, 0, 0, 1) 28px,
+            rgba(0, 0, 0, 1) calc(100% - 34px),
+            rgba(0, 0, 0, 0.14) calc(100% - 6px),
+            rgba(0, 0, 0, 0.04) 100%
+          ) !important;
+        }
+      `;
+      (document.head || document.documentElement).appendChild(el);
+    }
+  }
+
+  function clearScrollerFadeMask() {
+    if (state.fadedScroller) {
+      try { state.fadedScroller.removeAttribute('data-agy-ub-fade'); } catch (_) {}
+      state.fadedScroller = null;
+    }
+    try {
+      const leftovers = document.querySelectorAll('[data-agy-ub-fade="1"]');
+      for (let i = 0; i < leftovers.length; i++) {
+        leftovers[i].removeAttribute('data-agy-ub-fade');
+      }
+    } catch (_) {}
+  }
+
+  function syncScrollerFadeMask() {
+    const wantFade = !state.disposed && state.ubConfig.enabled && state.ubConfig.overlapMode === 'fade' && !isBlankNewChat();
+    if (!wantFade) {
+      clearScrollerFadeMask();
+      return;
+    }
+    const scroller = findChatScroller(true);
+    if (!scroller) {
+      clearScrollerFadeMask();
+      return;
+    }
+    ensureScrollerFadeStyle();
+    if (state.fadedScroller && state.fadedScroller !== scroller) {
+      try { state.fadedScroller.removeAttribute('data-agy-ub-fade'); } catch (_) {}
+    }
+    scroller.setAttribute('data-agy-ub-fade', '1');
+    state.fadedScroller = scroller;
+  }
+
   function unmountHost() {
     state.pinned = false;
     state.hovered = false;
+    clearScrollerFadeMask();
     if (state.fastPollTimer) {
       clearInterval(state.fastPollTimer);
       state.fastPollTimer = null;
@@ -2045,6 +2184,35 @@
     return true;
   }
 
+  function isHostMounted() {
+    return Boolean(state.host && state.host.isConnected && state.refs && isElementVisible(state.refs.bar));
+  }
+
+  function findChatScroller(allowNonOverflow) {
+    try {
+      let cur = state.host ? state.host.parentElement : null;
+      for (let depth = 0; depth < 10 && cur && cur !== document.body; depth++) {
+        const parent = cur.parentElement;
+        if (parent && parent.children.length > 1) {
+          for (let i = 0; i < parent.children.length; i++) {
+            const sib = parent.children[i];
+            if (sib === cur) continue;
+            const candidate = sib.matches && sib.matches('.overflow-y-auto, [class*="overflow-y-auto"]')
+              ? sib
+              : (sib.querySelector ? sib.querySelector('.overflow-y-auto, [class*="overflow-y-auto"]') : null);
+            if (candidate && (allowNonOverflow || candidate.scrollHeight > candidate.clientHeight + 2)) {
+              return candidate;
+            }
+          }
+        }
+        cur = parent;
+      }
+      const fallback = document.querySelector('.overflow-y-auto.overscroll-y-none');
+      if (fallback && (allowNonOverflow || fallback.scrollHeight > fallback.clientHeight + 2)) return fallback;
+    } catch (_) {}
+    return null;
+  }
+
   function scheduleEnsureMount() {
     if (state.disposed || state.mountTimer) return;
     state.mountTimer = setTimeout(() => {
@@ -2054,7 +2222,7 @@
         unmountHost();
         return;
       }
-      const wasMounted = isElementVisible(state.host);
+      const wasMounted = isHostMounted();
       const nowMounted = ensureMounted();
       const curUrl = String(window.location.href || '');
       const hasMsgs = !isBlankNewChat();
@@ -2137,7 +2305,7 @@
         state.observer = new MutationObserver(() => {
           if (!state.ubConfig.enabled) return;
           const hasMsgs = !isBlankNewChat();
-          if (!isElementVisible(state.host) || String(window.location.href || '') !== state.lastUrl || hasMsgs !== state.lastHasMessages) {
+          if (!isHostMounted() || String(window.location.href || '') !== state.lastUrl || hasMsgs !== state.lastHasMessages) {
             scheduleEnsureMount();
           }
         });
@@ -2190,6 +2358,10 @@
       delete window.__AGY_USAGE_BAR_APPLY__;
     }
     unmountHost();
+    const fadeStyle = document.getElementById(SCROLLER_FADE_STYLE_ID);
+    if (fadeStyle && fadeStyle.parentElement) {
+      try { fadeStyle.parentElement.removeChild(fadeStyle); } catch (_) {}
+    }
     state.host = null;
     state.shadow = null;
     state.refs = null;

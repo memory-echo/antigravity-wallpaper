@@ -33,6 +33,8 @@
   "usageBar": {
     "enabled": true,
     "hideFloatingButton": true,
+    "overlapMode": "fade",
+    "idleOpacity": 0.45,
     "showContext": true,
     "showContextTokens": false,
     "showCacheHit": false,
