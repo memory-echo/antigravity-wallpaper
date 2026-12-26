@@ -38,8 +38,8 @@ if (typeof globalThis.WebSocket !== 'function') {
 }
 
 const API_TOKEN = crypto.randomBytes(24).toString('hex');
-const INJECT_VERSION = 25;
-const USAGE_BAR_INJECT_VERSION = 16;
+const INJECT_VERSION = 26;
+const USAGE_BAR_INJECT_VERSION = 18;
 const CLIENT_SESSION = crypto.randomUUID();
 
 const __filename = fileURLToPath(import.meta.url);
@@ -47,9 +47,9 @@ const __dirname = path.dirname(__filename);
 const APP_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
-    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.3.2';
+    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.4.0';
   } catch {
-    return '1.3.2';
+    return '1.4.0';
   }
 })();
 const updateChecker = createUpdateChecker({ currentVersion: APP_VERSION });
@@ -154,6 +154,7 @@ async function cleanupOrphanTempFiles() {
 }
 
 const DEFAULT_CONFIG = {
+  appMode: 'full',
   enabled: true,
   paused: false,
   hideAdult: true,
@@ -186,6 +187,7 @@ const DEFAULT_CONFIG = {
 };
 
 const ALLOWED_CONFIG_KEYS = new Set([
+  'appMode',
   'enabled',
   'paused',
   'hideAdult',
@@ -265,6 +267,7 @@ async function loadConfig() {
 
 function sanitizeConfig(cfg) {
   const out = { ...DEFAULT_CONFIG, ...cfg };
+  out.appMode = out.appMode === 'usage-only' ? 'usage-only' : 'full';
   out.enabled = Boolean(out.enabled);
   out.paused = Boolean(out.paused);
   out.hideAdult = out.hideAdult === undefined ? true : Boolean(out.hideAdult);
@@ -719,6 +722,7 @@ class CdpSession {
           loaded: Boolean(window.__AGY_WP_LOADED__),
           ver: window.__AGY_WP_VERSION__ || 0,
           ubVer: window.__AGY_USAGE_BAR_VER__ || 0,
+          ubSession: window.__AGY_USAGE_BAR_SESSION__ || '',
           hasHost: Boolean(document.getElementById('agy-wp-host')),
           session: window.__AGY_WP_SESSION__,
           hasContent: ${this.ready ? 'true' : "Boolean(document.body?.innerText?.trim())"},
@@ -751,8 +755,21 @@ class CdpSession {
         this.ready = this.injected = false;
         return;
       }
-      const needWp = !v.loaded || !v.hasHost || v.ver !== INJECT_VERSION || v.session !== CLIENT_SESSION;
-      const needUb = v.ubVer !== USAGE_BAR_INJECT_VERSION;
+      const usageOnly = config.appMode === 'usage-only';
+      const needWp = !usageOnly && (!v.loaded || !v.hasHost || v.ver !== INJECT_VERSION || v.session !== CLIENT_SESSION);
+      const needTeardownWp = usageOnly && (v.loaded || v.hasHost);
+      const needUb = v.ubVer !== USAGE_BAR_INJECT_VERSION || v.ubSession !== CLIENT_SESSION;
+      if (needTeardownWp) {
+        await this.send('Page.enable');
+        await this.send('Runtime.enable');
+        await this.send('Runtime.evaluate', {
+          expression: `if (window === window.top && location.href === ${JSON.stringify(this.url)}) {
+            if (typeof window.__AGY_WP_TEARDOWN__ === 'function') {
+              try { window.__AGY_WP_TEARDOWN__(); } catch {}
+            }
+          }`,
+        });
+      }
       if (needWp) {
         this.ready = this.injected = false;
         await this.send('Page.enable');
@@ -768,7 +785,7 @@ class CdpSession {
         const result = await this.send('Runtime.evaluate', { expression: payload });
         if (result.exceptionDetails) throw new Error(result.exceptionDetails.text || 'Wallpaper UI initialization failed');
       }
-      if (needWp || needUb) {
+      if (needWp || needUb || needTeardownWp) {
         try {
           if (!needWp) {
             await this.send('Page.enable');
@@ -782,6 +799,8 @@ class CdpSession {
             else {
               window.__AGY_WP_BOOTSTRAP__.serverUrl = ${JSON.stringify(ubBoot.serverUrl)};
               window.__AGY_WP_BOOTSTRAP__.apiToken = ${JSON.stringify(API_TOKEN)};
+              window.__AGY_WP_BOOTSTRAP__.session = ${JSON.stringify(CLIENT_SESSION)};
+              window.__AGY_WP_BOOTSTRAP__.version = ${JSON.stringify(APP_VERSION)};
               window.__AGY_WP_BOOTSTRAP__.config = ${JSON.stringify(config)};
             }
             ${usageBarSrc}
@@ -794,11 +813,13 @@ class CdpSession {
           logError(`Usage status bar injection failed: ${ubErr.message}`);
         }
       }
-      if (needWp || needUb) {
+      if (needWp || needUb || needTeardownWp) {
         v = await this.probePage();
       }
 
-      this.injected = Boolean(v?.hasHost && v.session === CLIENT_SESSION && v.ver === INJECT_VERSION);
+      this.injected = usageOnly
+        ? Boolean(v?.ubVer === USAGE_BAR_INJECT_VERSION && v.ubSession === CLIENT_SESSION)
+        : Boolean(v?.hasHost && v.session === CLIENT_SESSION && v.ver === INJECT_VERSION);
       this.ready = Boolean(this.injected && v.rs === 'complete' && v.hasContent);
       if (this.ready) {
         if (v.bounds && v.bounds.width >= 400 && v.bounds.height >= 300) {
@@ -836,7 +857,7 @@ class CdpSession {
     if (!this.injected || this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     try {
       await this.send('Runtime.evaluate', {
-        expression: `if (location.href === ${JSON.stringify(this.url)} && window.__AGY_WP_SESSION__ === ${JSON.stringify(CLIENT_SESSION)}) {
+        expression: `if (location.href === ${JSON.stringify(this.url)} && (window.__AGY_WP_SESSION__ === ${JSON.stringify(CLIENT_SESSION)} || window.__AGY_USAGE_BAR_SESSION__ === ${JSON.stringify(CLIENT_SESSION)})) {
           window.__AGY_WP_APPLY__?.(${JSON.stringify(nextCfg)});
           window.__AGY_USAGE_BAR_APPLY__?.(${JSON.stringify(nextCfg)});
         }`,
@@ -1310,7 +1331,7 @@ const server = http.createServer(async (req, res) => {
 
     // Public minimal health & readiness checks (used by launch.ps1 & splash.ps1)
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, app: 'antigravity-wallpaper', pid: process.pid, version: APP_VERSION });
+      return sendJson(res, 200, { ok: true, app: 'antigravity-wallpaper', appMode: config.appMode, pid: process.pid, version: APP_VERSION });
     }
 
     if (req.method === 'GET' && pathname === '/api/ready') {
@@ -1341,6 +1362,7 @@ const server = http.createServer(async (req, res) => {
       const patch = await readRequestBody(req);
       const prevScope = config.workshopScope;
       const prevWorkshopDir = config.workshopDir;
+      const prevAppMode = config.appMode;
       const next = { ...config };
       for (const [k, v] of Object.entries(patch || {})) {
         if (!ALLOWED_CONFIG_KEYS.has(k)) continue;
@@ -1350,9 +1372,15 @@ const server = http.createServer(async (req, res) => {
           next[k] = v;
         }
       }
+      if (prevAppMode !== 'usage-only' && next.appMode === 'usage-only') {
+        next.usageBar = { ...(next.usageBar || {}), enabled: true };
+      }
       const saved = await saveConfig(next);
-      if (saved.workshopScope !== prevScope || saved.workshopDir !== prevWorkshopDir) {
+      if (saved.appMode !== 'usage-only' && (saved.workshopScope !== prevScope || saved.workshopDir !== prevWorkshopDir || prevAppMode === 'usage-only')) {
         await scanWallpapers(false);
+      }
+      if (saved.appMode !== prevAppMode) {
+        await Promise.all([...attachedTargets.values()].map((s) => s.ensureInjectedAndReady()));
       }
       await broadcastConfig(config);
       return sendJson(res, 200, config);
@@ -1755,7 +1783,9 @@ server.on('error', async (err) => {
 await trimLogIfOversized(LOG_PATH);
 server.listen(config.serverPort, '127.0.0.1', () => {
   cleanupOrphanTempFiles().catch(err => logError(err.message));
-  scanWallpapers(false).catch(err => logError(`Initial wallpaper scan failed: ${err.message}`));
+  if (config.appMode !== 'usage-only') {
+    scanWallpapers(false).catch(err => logError(`Initial wallpaper scan failed: ${err.message}`));
+  }
   if (config.checkUpdates !== false) {
     setTimeout(() => {
       updateChecker.check({ enabled: config.checkUpdates !== false }).catch(() => {});

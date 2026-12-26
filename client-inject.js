@@ -2,8 +2,8 @@
   const boot = window.__AGY_WP_BOOTSTRAP__ || {};
   const SERVER_URL = boot.serverUrl || 'http://127.0.0.1:17823';
   const API_TOKEN = boot.apiToken || '';
-  const APP_VERSION = boot.version || '1.3.2';
-  const INJECT_VERSION = 25;
+  const APP_VERSION = boot.version || '1.4.0';
+  const INJECT_VERSION = 26;
 
   function apiHeaders(extra = {}) {
     return API_TOKEN ? { 'X-Agy-Token': API_TOKEN, ...extra } : { ...extra };
@@ -54,6 +54,7 @@
   };
 
   const DEFAULT_UI = {
+    appMode: 'full',
     enabled: true,
     paused: false,
     hideAdult: true,
@@ -1007,6 +1008,8 @@
     if (oldStyle) oldStyle.remove();
     const oldHost = document.getElementById('agy-wp-host');
     if (oldHost) oldHost.remove();
+    window.__AGY_WP_LOADED__ = false;
+    delete window.__AGY_WP_APPLY__;
   };
 
   // ============================================================================
@@ -3884,6 +3887,18 @@
     `;
     box.appendChild(depCard);
 
+    // Card 4: Switch to Usage-Bar-Only Minimal Mode
+    const modeCard = document.createElement('div');
+    modeCard.className = 'splash-card';
+    modeCard.innerHTML = `
+      <div class="row-between">
+        <span>纯状态条模式（极简原生）</span>
+        <button class="icon-btn" id="ubSwitchUsageOnlyBtn" type="button">切换为仅状态条</button>
+      </div>
+      <div class="sub-note">关闭并卸载动态壁纸与控制面板，只保留原生界面与顶部状态条；随时可在状态条「显示设置」中一键切回完整壁纸模式。</div>
+    `;
+    box.appendChild(modeCard);
+
     refs.bodyArea.replaceChildren(box);
 
     shadow.getElementById('ubMasterSwitch')?.addEventListener('click', () => {
@@ -3962,6 +3977,9 @@
     });
     shadow.getElementById('ubCancelAuthBtn')?.addEventListener('click', () => {
       invokeUsagePanelAction('/api/usage/cancel-login');
+    });
+    shadow.getElementById('ubSwitchUsageOnlyBtn')?.addEventListener('click', () => {
+      savePatch({ appMode: 'usage-only' }, true);
     });
     shadow.getElementById('ubRecheckBtn')?.addEventListener('click', () => {
       loadUsageStatus(true);

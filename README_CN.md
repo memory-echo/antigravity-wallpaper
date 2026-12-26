@@ -2,7 +2,7 @@
 
 # Antigravity Wallpaper
 
-**专为 Windows 版 Antigravity 打造的零入侵动态壁纸、Wallpaper Engine 场景壁纸与全天候切换、浅色与深色自适应磨砂玻璃主题、实时上下文与多模型额度状态条及可选 DIY 并行开机动画伴侣。**
+**专为 Windows 版 Antigravity 打造的零入侵实时上下文与多模型额度状态条（支持独立纯状态条模式）、动态壁纸、Wallpaper Engine 场景壁纸与全天候切换、浅色/深色自适应磨砂玻璃主题及可选 DIY 开机动画伴侣。**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows)](#环境要求)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022.0-339933?style=flat-square&logo=node.js)](#环境要求)
@@ -75,7 +75,7 @@
 | **本地自定义壁纸** | 支持 `.mp4`、`.webm`、`.mov`、`.m4v`、`.gif`、`.png`、`.jpg`、`.jpeg`、`.webp`，拖入 `custom-wallpapers/` 即可通过 HTTP Range 流式无缝循环播放。 |
 | **Wallpaper Engine 智能联动** | 跨盘符自动扫描全部 Steam 库（支持新旧 `libraryfolders.vdf`），**默认仅显示当前登录 Steam 账号已订阅的壁纸**（自动过滤其他账号残留、取消订阅孤儿目录与残缺场景，并自动从 WE 配置补回本机常用壁纸），支持面板切换 **当前账号 / 本机已安装 / 仅自定义**、内置 18+ 过滤，以及独立的 **「已隐藏」** 栏支持单张精准恢复。 |
 | **场景壁纸录制与分时段切换** | 支持将 Wallpaper Engine 的交互式 **场景（Scene）壁纸** 一键转为无缝循环 `.mp4`（自动去 HUD、FFmpeg 无缝衔接）；支持含昼夜/时段属性的场景自动提取 **清晨 / 白天 / 黄昏 / 夜晚** 多时段素材并随真实时间自动切换；内置录制中断二次确认与全链路零垃圾自动清理。 |
-| **自适应上下文与额度状态条** | 紧贴输入框正上方的 `25px` 纤薄全圆角（`9999px`）状态条：平时全透明融入壁纸与官方落雪特效，悬停时渐现轻透磨砂玻璃并展开同源磨砂详情浮窗，同时由浮窗统一进入壁纸面板并默认收纳右下角冗余按钮。内置 **正文渐隐 / 水印背景（支持静止浓度滑块实时调节）/ 独立占位** 三种正文重叠模式，支持总开关与自由勾选 **对话上下文余量、Token 数值、缓存命中率、自定义总量与提醒阈值、带官方图标的当前模型名称、Gemini / Claude 官方 5h 与周限额**；内置 `agy` CLI 依赖自动探测、一键安装与浏览器续期授权。 |
+| **自适应上下文与额度状态条（支持独立极简模式）** | 紧贴输入框正上方的 `25px` 纤薄全圆角（`9999px`）状态条：平时全透明融入壁纸与官方落雪特效，悬停时渐现轻透磨砂玻璃并展开同源磨砂详情浮窗，同时由浮窗统一进入壁纸面板并默认收纳右下角冗余按钮。**支持「纯状态条模式（极简原生）」**——喜欢原生界面、不需要壁纸的用户可在安装时或设置中一键切换，彻底不加载壁纸/悬浮球且内置完整「显示设置」弹层。内置 **正文渐隐 / 水印背景（支持静止浓度滑块实时调节）/ 独立占位** 三种正文重叠模式，支持自由勾选 **对话上下文余量、Token 数值、缓存命中率、自定义总量与提醒阈值、带官方图标的当前模型名称、Gemini / Claude 官方 5h 与周限额**；内置 `agy` CLI 依赖自动探测、一键安装与浏览器续期授权。 |
 | **可选 DIY 并行开机动画** | **默认关闭**，不打扰日常启动。可在面板「启动」页随时开启，自由放入自己制作的 `.mp4 / .wmv / .mov` 视频（不放视频则展示内置极简浅色星芒动画），在 Antigravity 冷启动加载期间并行播放，支持多屏与 Per-Monitor DPI v2 窗口 1:1 对齐。 |
 
 ---
@@ -112,29 +112,40 @@
 
 ### 方式 A：直接发给 Antigravity 让 Agent 自动安装（最省心）
 
-如果你正在使用 Windows 版 Antigravity 桌面应用，**不需要额外安装 Antigravity CLI**，甚至电脑上没装 `git` 或 `Node.js` 也没关系——直接把下面这句话发给 Antigravity 聊天框即可：
+如果你正在使用 Windows 版 Antigravity 桌面应用，**不需要额外安装 Antigravity CLI**，甚至电脑上没装 `git` 或 `Node.js` 也没关系——直接复制下面任意一句发给 Antigravity 聊天框即可：
 
+- **安装完整版（动态壁纸 + 磨砂主题 + 状态条）**：
 ```text
 帮我安装这个项目：https://github.com/memory-echo/antigravity-wallpaper
 ```
 
-Agent 会自动把项目装到固定目录、处理好运行环境并无感接管你现有的 Antigravity 快捷方式（自动留备份，不新增多余图标）。装完后你只需**关掉当前 Antigravity，像平时一样重新打开**，右下角就会出现悬浮壁纸按钮。
+- **仅安装状态条（极简原生界面，不加载壁纸与悬浮球）**：
+```text
+帮我安装这个项目的纯状态条模式（不要壁纸）：https://github.com/memory-echo/antigravity-wallpaper
+```
+
+Agent 会自动把项目装到固定目录、处理好运行环境并无感接管你现有的 Antigravity 快捷方式（自动留备份，不新增多余图标）。装完后只需**关掉当前 Antigravity，像平时一样重新打开**即可生效；两种模式随时可在界面设置里一键热切换，无需重装。
 
 <details>
 <summary><b>🤖 给 AI Agent 的自动安装规范（请严格遵守，完整版见 <code>AGENTS.md</code>）</b></summary>
 
 1. **确认系统**：仅支持 Windows 10/11（非 Windows 请告知用户并停止）。
-2. **固定持久化安装目录**：默认安装到 `%LOCALAPPDATA%\antigravity-wallpaper`（若用户另行指定则按指定路径；**切勿** clone 到临时目录或用户当前无关的项目目录）。
+2. **确认安装模式**：支持 `full`（完整版：壁纸 + 状态条）与 `usage-only`（仅状态条极简原生模式）。若用户已说明只要状态条/不要壁纸则直接用 `-Mode usage-only`；若为更新已有安装则不传 `-Mode` 保留原配置；若为全新安装且用户未指定模式，简短询问二选一后再绑定。
+3. **固定持久化安装目录**：默认安装到 `%LOCALAPPDATA%\antigravity-wallpaper`（若用户另行指定则按指定路径；**切勿** clone 到临时目录或用户当前无关的项目目录）。
    - 已有 Git 检出目录用 `git pull --ff-only` 更新。已有 ZIP 安装继续用 ZIP 更新，即使现在已装 Git。
    - 首次安装可在空目录运行 `git clone` 或解压 [main 分支 ZIP](https://github.com/memory-echo/antigravity-wallpaper/archive/refs/heads/main.zip) 内的项目文件。更新时保留 `config.json`、`custom-wallpapers/`、`splash/`、`backup/`、`tools/`。
-3. **确保 Node.js 22+**：若未安装或低于 v22，优先征得用户同意用 `winget install -e --id OpenJS.NodeJS.LTS` 安装；若无 `winget` 或权限受限，可下载官方 Node 22 LTS Windows x64 zip 解压到 `<安装目录>\tools\node\`（`launch.ps1` 会自动识别 `tools\node\node.exe`，免管理员权限）。
-4. **无需 `npm install`**（零外部依赖）；可选运行 `npm run check` 做语法校验。
-5. **无感绑定现有快捷方式（非交互、不新增多余图标）**：
+4. **确保 Node.js 22+**：若未安装或低于 v22，优先征得用户同意用 `winget install -e --id OpenJS.NodeJS.LTS` 安装；若无 `winget` 或权限受限，可下载官方 Node 22 LTS Windows x64 zip 解压到 `<安装目录>\tools\node\`（`launch.ps1` 会自动识别 `tools\node\node.exe`，免管理员权限）。
+5. **无需 `npm install`**（零外部依赖）；可选运行 `npm run check` 做语法校验。
+6. **无感绑定现有快捷方式（非交互、不新增多余图标）**：
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\antigravity-wallpaper\apply-shortcut.ps1"
+   # 完整版（壁纸 + 状态条）
+   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\antigravity-wallpaper\apply-shortcut.ps1" -Mode full
+
+   # 仅状态条（极简原生，不加载壁纸）
+   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\antigravity-wallpaper\apply-shortcut.ps1" -Mode usage-only
    ```
-   *(自动备份并更新现有的桌面 / 开始菜单 / 任务栏快捷方式；仅当用户明确要求单独图标时再加 `-Dedicated`。)*
-6. **严禁自杀与阻塞弹窗**：安装过程中**禁止**运行 `launch.vbs`、`install-shortcut.vbs`、`launch.ps1`、`npm start`，也**禁止**结束 `Antigravity.exe` 进程。绑定完成后直接提示用户**手动关闭并重新打开 Antigravity** 即可生效。
+   *(自动备份并更新现有的桌面 / 开始菜单 / 任务栏快捷方式；仅更新已有安装时省略 `-Mode` 以保留原模式；仅当用户明确要求单独图标时再加 `-Dedicated`。)*
+7. **严禁自杀与阻塞弹窗**：安装过程中**禁止**运行 `launch.vbs`、`install-shortcut.vbs`、`launch.ps1`、`npm start`，也**禁止**结束 `Antigravity.exe` 进程。绑定完成后直接提示用户**手动关闭并重新打开 Antigravity** 即可生效。
 
 </details>
 
@@ -156,11 +167,12 @@ cd antigravity-wallpaper
 
 #### 第 3 步：零命令行双击上手
 - **一键绑定快捷方式（推荐）**：直接双击 **`install-shortcut.vbs`**！
-  - 默认直接**接管你现有的 Antigravity 快捷方式**（桌面 / 开始菜单 / 任务栏固定图标，不新增多余图标，原快捷方式自动备份到 `backup/`）。绑定完成后，**关闭并像平时一样重新打开 Antigravity** 即可看到右下角悬浮壁纸按钮！
-  - 如不希望改动原版图标，也可以在卡片中选择 **「创建独立快捷方式」**（生成桌面 `Antigravity (Wallpaper)` 图标）。
+  - 安装向导第 1 步支持二选一：**「完整版（壁纸 + 状态条）」** 或 **「仅状态条（极简原生）」**（后续随时可在设置中一键热切换，无需重装）。
+  - 第 2 步默认直接**接管你现有的 Antigravity 快捷方式**（桌面 / 开始菜单 / 任务栏固定图标，不新增多余图标，原快捷方式自动备份到 `backup/`）。绑定完成后，**关闭并像平时一样重新打开 Antigravity** 即可生效！
+  - 如不希望改动原版图标，也可以在卡片中选择 **「创建独立快捷方式」**（生成桌面独立图标）。
 - **只想临时尝鲜不改快捷方式**：直接双击 **`launch.vbs`**（如果正开着原版 Antigravity，会自动弹出提示卡片支持一键重启启用）。
 
-*(习惯命令行的同学也可以运行 `powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1` 直接无感接管，或加 `-Dedicated` / `-ShortcutPath` 创建独立快捷方式。)*
+*(习惯命令行的同学也可以运行 `powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1 -Mode full` 或 `-Mode usage-only` 直接无感接管，并可附加 `-Dedicated` / `-ShortcutPath` 创建独立快捷方式。)*
 
 #### 第 4 步：（可选）解锁 Wallpaper Engine 场景壁纸一键转换
 如果你安装了 Steam **Wallpaper Engine**，只需一行命令安装 FFmpeg 即可解锁场景壁纸转换：
@@ -190,11 +202,13 @@ winget install Gyan.FFmpeg
 
 ## 进阶使用说明
 
-### 磨砂玻璃上下文与官方额度状态条（`v1.3` 新增）
-输入框正上方内置了一条 `24px` 纤薄全圆角状态条，与壁纸磨砂玻璃及 Antigravity 宿主字体原生融合，鼠标移入即可弹出同源通透磨砂浮窗，点击浮窗内 **「显示设置」** 可随时进入设置面板（点面板外任意位置即可自动收起）：
-- **外观与入口**：提供 **磨砂玻璃 / 全透明** 两档风格，兼容官方节日飘雪等特效零遮挡；状态条开启时默认自动收纳右下角原悬浮按钮，关闭状态条或离开对话页时自动恢复防丢入口。
-- **实时上下文监控（零外部依赖）**：按字节偏移增量读取本地 `transcript.jsonl`，精确显示当前会话实时 Token 占用、余量百分比与缓存命中率；可在面板自由切换上下文总量上限（`自动 Gemini 512K / Claude 200K`、`200K`、`512K`、`1M` 或自定义滑块）、调节超线提醒阈值（`50K ~ 900K`）及单独开关提醒。
-- **官方账号额度（Gemini / Claude）**：内置官方 Gemini 与 Claude 品牌图标，自动跟随当前对话模型单行展示 5h 与周限额；依赖官方 Antigravity CLI（`agy`），未安装时可在面板直接点击 **「一键安装 agy CLI」**，并在需要时一键拉起浏览器完成登录授权。
+### 自适应上下文与官方额度状态条（`v1.4` 新增纯状态条独立模式）
+输入框正上方内置了一条 `25px` 纤薄全圆角状态条，平时全透明融入壁纸与官方落雪特效、悬停渐现轻透磨砂玻璃并弹出同源磨砂详情浮窗，点击浮窗内 **「显示设置」** 即可随时调节：
+- **纯状态条独立模式（极简原生）**：喜欢 Antigravity 原生界面、不需要壁纸的用户，可在双击安装向导或 Agent 安装时直接选择 **仅状态条模式（`usage-only`）**——完全不注入壁纸与悬浮面板、不扫描 Steam / 本地壁纸目录、不弹开机动画；原生适配浅色/深色主题，状态条内直接集成完整的 **「显示设置」** 面板。
+- **自由开关与右下角迷你入口 + 免重启热切换**：纯状态条模式下可随时在「显示设置」顶部关闭状态条，关闭后自动在右下角收起为同款 34×34 可拖拽磨砂小图标，点击图标即刻重新打开状态条；无论处于完整壁纸版还是纯状态条版，均可在设置中**一键免重启热切换**两种模式。
+- **三种正文重叠方式**：内置 **正文渐隐（默认）**、**水印背景（支持静止浓度滑块实时调节）**、**独立占位** 三档方案，兼顾通透视觉与代码阅读清晰度。
+- **实时上下文监控（零外部依赖）**：按字节偏移增量读取本地 `transcript.jsonl`，精确显示当前会话实时 Token 占用、余量百分比与缓存命中率；可自由切换上下文总量上限（`自动 Gemini 512K / Claude 200K`、`200K`、`512K`、`1M` 或自定义滑块）、调节超线提醒阈值（`50K ~ 900K`）及单独开关提醒。
+- **官方账号额度（Gemini / Claude）**：内置官方 Gemini 与 Claude 品牌图标，自动跟随当前对话模型单行展示 5h 与周限额；依赖官方 Antigravity CLI（`agy`），未安装时可在浮窗或面板直接点击 **一键安装 agy CLI**，并在需要时一键拉起浏览器完成登录授权。
 
 ### 添加本地自定义壁纸
 打开右下角壁纸面板 → 切换到 **「自定义」** → 点击 **「目录」**（即 `custom-wallpapers/`）→ 拖入喜欢的视频、GIF 或图片 → 点击 **「刷新」** 即可选用。
@@ -217,6 +231,7 @@ winget install Gyan.FFmpeg
 
 ### 配置文件（`config.json`）
 首次调整设置时会自动生成本机 `config.json`（不纳入 Git 版本控制）。所有配置项可参考 [`config.example.json`](config.example.json)，支持以下高级自定义项：
+- `appMode`：`full`（完整版：动态壁纸 + 状态条）或 `usage-only`（仅状态条极简原生模式，不注入壁纸模块、不扫描壁纸库）
 - `themeMode`：`auto`（自动跟随浅色/深色）、`light` 或 `dark`
 - `workshopScope`：`current-account`（默认仅当前 Steam 账号订阅）、`installed`（本机有效已安装）、`custom-only`（仅自定义目录）
 - `antigravityExe`：自定义 `Antigravity.exe` 路径（留空则自动探测）
@@ -272,6 +287,12 @@ antigravity-wallpaper/
 > ```powershell
 > powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1 -Dedicated
 > ```
+
+### 可以不要壁纸，只单独使用上下文与额度状态条吗？
+完全可以！本项目内置独立的 **纯状态条模式（`usage-only`）**：
+- **用 Agent 安装**：直接告诉 Antigravity「帮我安装这个项目的纯状态条模式（不要壁纸）」，Agent 会自动通过 `-Mode usage-only` 完成安装。
+- **手动双击安装**：双击 `install-shortcut.vbs`，第 1 步直接选择 **「仅状态条（极简原生）」**。
+- **自由开关与热切换**：纯状态条模式下完全保留 Antigravity 原生界面，可在状态条「显示设置」里随时关闭状态条（收起为右下角迷你小图标，点击再打开），以后想体验动态壁纸时也可以一键免重启热切回完整版。
 
 ### 必须安装 Wallpaper Engine 或 FFmpeg 才能用吗？
 不需要，这两者都是**可选项**。即使没有安装它们，你依然可以直接把本地视频、GIF 或图片放进 `custom-wallpapers/` 使用，并享受全部浅色/深色自适应磨砂调节与可选 DIY 开机动画功能。

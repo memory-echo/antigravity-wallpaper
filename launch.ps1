@@ -125,6 +125,7 @@ function Get-CdpEndpointState {
 $serverPort = 17823
 $cdpPort = 9222
 $splashEnabled = $false
+$appMode = 'full'
 $configuredAgExe = ''
 
 if (Test-Path -LiteralPath $configPath) {
@@ -133,10 +134,14 @@ if (Test-Path -LiteralPath $configPath) {
     if ($cfg.serverPort) { $serverPort = [int]$cfg.serverPort }
     if ($cfg.cdpPort) { $cdpPort = [int]$cfg.cdpPort }
     if ($null -ne $cfg.splashEnabled) { $splashEnabled = [bool]$cfg.splashEnabled }
+    if ($cfg.appMode -eq 'usage-only') { $appMode = 'usage-only' }
     if ($cfg.antigravityExe) { $configuredAgExe = [string]$cfg.antigravityExe }
   } catch {
   }
 }
+$isUsageOnly = ($appMode -eq 'usage-only')
+$modeNoun = if ($isUsageOnly) { '状态条' } else { '壁纸' }
+$badgeText = if ($isUsageOnly) { 'Antigravity Status Bar' } else { 'Antigravity Wallpaper' }
 
 $launchProfile = $null
 if ($ShortcutKey) {
@@ -198,7 +203,7 @@ if ($serviceState -ne 'ready') {
 $isAgRunning = [bool](Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)
 $needsRestart = $isAgRunning -and $cdpState -ne 'antigravity'
 if ($needsRestart -and (-not $SkipRestartPrompt)) {
-  $choice = Show-NiceNotice -Title '检测到原版 Antigravity 正在运行' -Message '请保存工作。启动器会请求正常关闭窗口，等待编辑器退出后再以壁纸模式打开。' -PrimaryText '重启并启用壁纸' -SecondaryText '暂不重启'
+  $choice = Show-NiceNotice -Badge $badgeText -Title '检测到原版 Antigravity 正在运行' -Message "请保存工作。启动器会请求正常关闭窗口，等待编辑器退出后再以${modeNoun}模式打开。" -PrimaryText "重启并启用${modeNoun}" -SecondaryText '暂不重启'
   if ($choice -ne 'primary') { exit 0 }
 }
 
@@ -222,7 +227,7 @@ if ($serviceState -ne 'ready') {
     } while ([DateTime]::UtcNow -lt $deadline)
     if ($serviceState -ne 'ready') { throw "等待本地服务端口 $serverPort 超时。" }
   } catch {
-    $choice = Show-NiceNotice -Title '壁纸服务未启动' -Message $_.Exception.Message -Hint '请检查项目路径、端口和 server.log 后重试。' -PrimaryText '先打开原版 Antigravity' -SecondaryText '关闭'
+    $choice = Show-NiceNotice -Badge $badgeText -Title "${modeNoun}服务未启动" -Message $_.Exception.Message -Hint '请检查项目路径、端口和 server.log 后重试。' -PrimaryText '先打开原版 Antigravity' -SecondaryText '关闭'
     if ($choice -eq 'primary') { Start-Editor }
     exit 1
   }
@@ -253,9 +258,10 @@ if ($needsRestart) {
     } else {
       # All visible windows are closed; remaining processes are tray-resident or background sidecar Antigravity.exe instances.
       $choice = Show-NiceNotice `
+        -Badge $badgeText `
         -Title 'Antigravity 仍在托盘或后台运行' `
-        -Message '编辑器窗口已关闭，但主程序仍驻留在系统托盘或后台进程中，无法直接以壁纸模式重新启动。' `
-        -Hint '点击「结束后台并重启」会清理托盘与后台残留进程并立即以壁纸模式打开；也可以右键右下角托盘图标选「退出」后重试。' `
+        -Message "编辑器窗口已关闭，但主程序仍驻留在系统托盘或后台进程中，无法直接以${modeNoun}模式重新启动。" `
+        -Hint "点击「结束后台并重启」会清理托盘与后台残留进程并立即以${modeNoun}模式打开；也可以右键右下角托盘图标选「退出」后重试。" `
         -PrimaryText '结束后台并重启' `
         -SecondaryText '取消重启'
       if ($choice -ne 'primary') {
@@ -277,7 +283,7 @@ if ($needsRestart) {
   }
   $isAgRunning = $false
 }
-if ((-not $isAgRunning) -and $splashEnabled -and [IO.File]::Exists($splashScript)) {
+if ((-not $isAgRunning) -and (-not $isUsageOnly) -and $splashEnabled -and [IO.File]::Exists($splashScript)) {
   Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File "{0}"' -f $splashScript) -WindowStyle Hidden
 }
 # Self-heal any previously bound shortcut (e.g. Start Menu) that an Antigravity auto-update reset back to Antigravity.exe.

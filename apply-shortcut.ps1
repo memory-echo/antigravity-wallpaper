@@ -3,6 +3,8 @@
   [switch]$Dedicated,
   [switch]$Gui,
   [switch]$Repair,
+  [ValidateSet('', 'full', 'usage-only')][string]$Mode = '',
+  [switch]$UsageBarOnly,
   [string]$ShortcutPath = '',
   [string]$AntigravityExe = ''
 )
@@ -61,12 +63,127 @@ if (-not (Test-Path -LiteralPath $vbsPath)) {
   throw "找不到启动脚本：$vbsPath"
 }
 
+if ($UsageBarOnly -and [string]::IsNullOrWhiteSpace($Mode)) {
+  $Mode = 'usage-only'
+}
+
+function ConvertTo-OrderedHashtable {
+  param($InputObject)
+  if ($null -eq $InputObject) { return $null }
+  if ($InputObject -is [System.Collections.IDictionary]) {
+    $out = [ordered]@{}
+    foreach ($k in $InputObject.Keys) {
+      $out[$k] = ConvertTo-OrderedHashtable $InputObject[$k]
+    }
+    return $out
+  }
+  if ($InputObject -is [System.Management.Automation.PSCustomObject]) {
+    $out = [ordered]@{}
+    foreach ($prop in $InputObject.PSObject.Properties) {
+      $out[$prop.Name] = ConvertTo-OrderedHashtable $prop.Value
+    }
+    return $out
+  }
+  if ($InputObject -is [System.Collections.IEnumerable] -and -not ($InputObject -is [string])) {
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($item in $InputObject) {
+      $list.Add((ConvertTo-OrderedHashtable $item))
+    }
+    return ,$list.ToArray()
+  }
+  return $InputObject
+}
+
+function Save-AppModeConfig {
+  param(
+    [Parameter(Mandatory = $true)][string]$Path,
+    [Parameter(Mandatory = $true)][string]$AppMode
+  )
+  $cfg = [ordered]@{}
+  if (Test-Path -LiteralPath $Path) {
+    try {
+      $raw = [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false))
+      if ($raw.Length -gt 0 -and $raw[0] -eq [char]0xFEFF) { $raw = $raw.Substring(1) }
+      if (-not [string]::IsNullOrWhiteSpace($raw)) {
+        $parsed = $raw | ConvertFrom-Json
+        $converted = ConvertTo-OrderedHashtable $parsed
+        if ($converted -is [System.Collections.IDictionary]) {
+          $cfg = $converted
+        }
+      }
+    } catch {
+      $corruptBak = "$Path.corrupt.$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()).bak"
+      try { [IO.File]::Copy($Path, $corruptBak, $true) } catch {}
+      Write-Warning "现有 config.json 无法解析，已备份至 $corruptBak 并重建配置：$($_.Exception.Message)"
+      $cfg = [ordered]@{}
+    }
+  }
+
+  $cfg['appMode'] = $AppMode
+  if ($AppMode -eq 'usage-only') {
+    $ub = if ($cfg.Contains('usageBar') -and $cfg['usageBar'] -is [System.Collections.IDictionary]) {
+      $cfg['usageBar']
+    } else {
+      [ordered]@{}
+    }
+    $ub['enabled'] = $true
+    $cfg['usageBar'] = $ub
+  }
+
+  $json = ($cfg | ConvertTo-Json -Depth 10) + [Environment]::NewLine
+  $utf8NoBom = [Text.UTF8Encoding]::new($false)
+  $tmp = "$Path.$PID.$([Guid]::NewGuid().ToString('N')).tmp"
+  try {
+    [IO.File]::WriteAllText($tmp, $json, $utf8NoBom)
+    if ([IO.File]::Exists($Path)) {
+      [IO.File]::Replace($tmp, $Path, [System.Management.Automation.Language.NullString]::Value)
+    } else {
+      [IO.File]::Move($tmp, $Path)
+    }
+  } catch {
+    if ([IO.File]::Exists($tmp)) {
+      try { [IO.File]::Delete($tmp) } catch {}
+    }
+    throw
+  }
+}
+
 # Interactive GUI mode for one-click double-click install
-if ($Gui -and (-not $Dedicated) -and [string]::IsNullOrWhiteSpace($ShortcutPath) -and (Get-Command Show-AgyDialog -ErrorAction SilentlyContinue)) {
+if ($Gui -and (-not $Repair) -and [string]::IsNullOrWhiteSpace($Mode) -and (Get-Command Show-AgyDialog -ErrorAction SilentlyContinue)) {
+  $modeChoice = Show-AgyDialog `
+    -Badge '安装向导 (1/2)' `
+    -Title '选择启用功能模式' `
+    -Message '可选择完整版（动态壁纸 + 自适应磨砂主题 + 状态条），或极简的「仅状态条模式」（保留 Antigravity 原生界面，不加载壁纸与悬浮球）。' `
+    -Hint '两种模式安装后均可随时在界面设置中一键互相切换，无需重新安装或重启。' `
+    -PrimaryText '完整版（壁纸 + 状态条）' `
+    -SecondaryText '仅状态条（极简原生）'
+
+  if ($modeChoice -eq 'close') {
+    exit 0
+  } elseif ($modeChoice -eq 'secondary') {
+    $Mode = 'usage-only'
+  } else {
+    $Mode = 'full'
+  }
+}
+
+$effectiveMode = $Mode
+if ([string]::IsNullOrWhiteSpace($effectiveMode) -and (Test-Path -LiteralPath $configPath)) {
+  try {
+    $existingMode = [string](Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json).appMode
+    if ($existingMode -eq 'usage-only') { $effectiveMode = 'usage-only' }
+  } catch {}
+}
+if ([string]::IsNullOrWhiteSpace($effectiveMode)) {
+  $effectiveMode = 'full'
+}
+
+if ($Gui -and (-not $Repair) -and (-not $Dedicated) -and [string]::IsNullOrWhiteSpace($ShortcutPath) -and (Get-Command Show-AgyDialog -ErrorAction SilentlyContinue)) {
+  $modeDesc = if ($effectiveMode -eq 'usage-only') { '仅状态条模式' } else { '完整版（壁纸 + 状态条）' }
   $choice = Show-AgyDialog `
-    -Badge '一键绑定快捷方式' `
+    -Badge '安装向导 (2/2)' `
     -Title '选择快捷方式绑定方式' `
-    -Message '默认直接接管现有的 Antigravity 快捷方式（桌面 / 开始菜单 / 任务栏），不新增多余图标，原图标会自动备份到 backup/ 目录。' `
+    -Message "当前已选「$modeDesc」。默认直接接管现有的 Antigravity 快捷方式（桌面 / 开始菜单 / 任务栏），不新增多余图标，原图标会自动备份到 backup/ 目录。" `
     -Hint '绑定完成后，关闭并像平时一样重新打开 Antigravity 即可生效；随时双击 restore-shortcut.vbs 可一键还原。如不希望改动原图标，也可以选择创建独立快捷方式。' `
     -PrimaryText '接管原快捷方式（推荐）' `
     -SecondaryText '创建独立快捷方式'
@@ -80,7 +197,8 @@ if ($Gui -and (-not $Dedicated) -and [string]::IsNullOrWhiteSpace($ShortcutPath)
 
 if ($Dedicated -and [string]::IsNullOrWhiteSpace($ShortcutPath)) {
   $desktopDir = [Environment]::GetFolderPath('Desktop')
-  $ShortcutPath = Join-Path $desktopDir 'Antigravity (Wallpaper).lnk'
+  $dedicatedName = if ($effectiveMode -eq 'usage-only') { 'Antigravity (Status Bar).lnk' } else { 'Antigravity (Wallpaper).lnk' }
+  $ShortcutPath = Join-Path $desktopDir $dedicatedName
 }
 
 $configuredExe = ''
@@ -322,6 +440,16 @@ try {
   if ($lock) { $lock.Dispose() }
 }
 
+if ($failures.Count -eq 0 -and (-not [string]::IsNullOrWhiteSpace($Mode))) {
+  try {
+    Save-AppModeConfig -Path $configPath -AppMode $Mode
+    $modeLabel = if ($Mode -eq 'usage-only') { '仅状态条模式 (usage-only)' } else { '完整版：动态壁纸 + 状态条 (full)' }
+    $summaryLines.Insert(0, "已配置运行模式：$modeLabel")
+  } catch {
+    $failures.Add("$configPath — 写入运行模式配置失败：$($_.Exception.Message)")
+  }
+}
+
 $hasGuiDialog = $Gui -and [bool](Get-Command Show-AgyDialog -ErrorAction SilentlyContinue)
 if ($failures.Count -gt 0) {
   $msg = (@($summaryLines.ToArray()) + @($failures.ToArray())) -join [Environment]::NewLine
@@ -334,7 +462,12 @@ if ($failures.Count -gt 0) {
   exit 1
 }
 if ($hasGuiDialog) {
-  $choice = Show-AgyDialog -Badge '绑定完成' -Title '快捷方式已准备就绪' -Message ($summaryLines -join [Environment]::NewLine) -Hint '关闭 Antigravity 后，通过上面列出的图标打开即可。' -PrimaryText '立即启动 Antigravity' -SecondaryText '完成'
+  $doneHint = if ($effectiveMode -eq 'usage-only') {
+    '关闭 Antigravity 后，通过上面列出的图标打开即可；进入任意对话就能看到输入框上方的状态条（悬停可进入显示设置，也可随时启用壁纸）。'
+  } else {
+    '关闭 Antigravity 后，通过上面列出的图标打开即可。'
+  }
+  $choice = Show-AgyDialog -Badge '绑定完成' -Title '快捷方式已准备就绪' -Message ($summaryLines -join [Environment]::NewLine) -Hint $doneHint -PrimaryText '立即启动 Antigravity' -SecondaryText '完成'
   if ($choice -eq 'primary' -and $firstBound) { Start-Process -FilePath $firstBound }
 } else {
   $summaryLines | Write-Output

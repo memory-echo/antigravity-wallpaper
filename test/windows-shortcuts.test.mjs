@@ -336,3 +336,70 @@ test('apply-shortcut adopts a previously bound shortcut after the user moves it 
   await f.restore();
   assert.deepEqual(await readFile(movedPath), origBytes);
 });
+
+test('apply-shortcut -Mode usage-only persists mode safely, preserves existing settings, recovers corrupt config and skips splash on launch', windows, async t => {
+  const f = await setup(t);
+  const link = 'Antigravity.lnk';
+  await f.original(link);
+
+  // 1. Existing config fields are preserved when enabling usage-only mode
+  const cfgPath = path.join(f.root, 'config.json');
+  await writeFile(cfgPath, JSON.stringify({
+    serverPort: 17999,
+    splashEnabled: true,
+    usageBar: { enabled: false, showClaude: false },
+  }, null, 2), 'utf8');
+
+  const out1 = await f.bind(link, '-Mode', 'usage-only');
+  assert.match(out1.stdout, /usage-only/);
+  const cfg1 = JSON.parse(await readFile(cfgPath, 'utf8'));
+  assert.equal(cfg1.appMode, 'usage-only');
+  assert.equal(cfg1.serverPort, 17999);
+  assert.equal(cfg1.usageBar.enabled, true);
+  assert.equal(cfg1.usageBar.showClaude, false);
+
+  // 2. Re-running without -Mode preserves existing appMode (update-safe)
+  await f.bind(link);
+  const cfg2 = JSON.parse(await readFile(cfgPath, 'utf8'));
+  assert.equal(cfg2.appMode, 'usage-only');
+
+  // 3. Switching back to full mode via -Mode full preserves other fields
+  await f.bind(link, '-Mode', 'full');
+  const cfg3 = JSON.parse(await readFile(cfgPath, 'utf8'));
+  assert.equal(cfg3.appMode, 'full');
+  assert.equal(cfg3.serverPort, 17999);
+
+  // 4. Corrupt config.json is backed up before writing -UsageBarOnly
+  await writeFile(cfgPath, '{ broken json', 'utf8');
+  await f.bind(link, '-UsageBarOnly');
+  const cfg4 = JSON.parse(await readFile(cfgPath, 'utf8'));
+  assert.equal(cfg4.appMode, 'usage-only');
+  assert.equal(cfg4.usageBar.enabled, true);
+  const files = await f.run("Get-ChildItem -LiteralPath $env:AGY_FIXTURE -Filter 'config.json.corrupt.*.bak' -Name");
+  assert.match(files.stdout, /config\.json\.corrupt\.\d+\.bak/);
+
+  // 5. launch.ps1 skips splash.ps1 in usage-only mode even if splashEnabled is true
+  await writeFile(cfgPath, JSON.stringify({ appMode: 'usage-only', splashEnabled: true }), 'utf8');
+  await writeFile(path.join(f.root, 'splash.ps1'), 'Write-Output "should-not-run"', 'utf8');
+  await writeFile(path.join(f.root, 'server.mjs'),
+    "import fs from 'node:fs'; fs.writeFileSync(new URL('./helper-started', import.meta.url), 'ok');");
+  const [[key]] = Object.entries(await f.manifest());
+  await f.run([
+    "function Get-Process { param($Name,$ErrorAction) if ($Name -ne 'Antigravity') { throw 'Unexpected process query' } }",
+    "function Invoke-WebRequest { param($Uri,[switch]$UseBasicParsing,$TimeoutSec)",
+    "  if ($Uri -like '*/api/health' -and (Test-Path -LiteralPath (Join-Path $env:AGY_FIXTURE 'helper-started'))) {",
+    "    return @{ StatusCode=200; Content='{\"ok\":true,\"pid\":123,\"app\":\"antigravity-wallpaper\",\"appMode\":\"usage-only\"}' }",
+    "  }; throw 'Fixture endpoint is offline'",
+    "}",
+    "function Start-Process { param($FilePath,$ArgumentList,$WorkingDirectory,$WindowStyle,[switch]$PassThru)",
+    "  if ($ArgumentList -match 'splash\\.ps1') { throw 'Splash should not start in usage-only mode' }",
+    "  if ($FilePath -eq $env:AGY_TEST_EXE) {",
+    "    [IO.File]::WriteAllText((Join-Path $env:AGY_FIXTURE 'launch-ok.txt'), 'ok'); return",
+    "  }",
+    "  if ([IO.Path]::GetFileName($FilePath) -ne 'node.exe') { throw 'Unexpected process launch: ' + $FilePath }",
+    "  Microsoft.PowerShell.Management\\Start-Process @PSBoundParameters -Wait",
+    "}",
+    "& (Join-Path $env:AGY_FIXTURE 'launch.ps1') -ShortcutKey $env:AGY_KEY",
+  ].join('\n'), { AGY_KEY: key });
+  assert.equal(await readFile(path.join(f.root, 'launch-ok.txt'), 'utf8'), 'ok');
+});

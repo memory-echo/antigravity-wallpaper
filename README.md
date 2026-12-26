@@ -2,7 +2,7 @@
 
 # Antigravity Wallpaper
 
-**Non-invasive dynamic wallpaper, Wallpaper Engine Scene & Time-of-Day converter, adaptive Light & Dark frosted-glass UI, live context & multi-model quota status bar, and optional DIY parallel splash companion for Antigravity (Windows).**
+**Non-invasive live context & multi-model quota status bar (with standalone minimalist mode), dynamic wallpaper, Wallpaper Engine Scene & Time-of-Day converter, adaptive Light & Dark frosted-glass UI, and optional DIY splash companion for Antigravity (Windows).**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows)](#requirements)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A5%2022.0-339933?style=flat-square&logo=node.js)](#requirements)
@@ -75,7 +75,7 @@ Most IDE/app wallpaper tools only support static images or plain `.mp4` videos a
 | **Local Custom Wallpapers** | Drop `.mp4`, `.webm`, `.mov`, `.m4v`, `.gif`, `.png`, `.jpg`, `.jpeg`, `.webp` directly into `custom-wallpapers/` and apply immediately with HTTP Range streaming. |
 | **Smart Wallpaper Engine Integration** | Scans **all** Steam libraries across drives (modern & legacy `libraryfolders.vdf`), **defaults to the currently logged-in Steam account's subscriptions** (`appworkshop_431960.acf` + automatic rescue of frequently used shared wallpapers from WE `config.json`), filters unsubscribed orphans & broken folders, and includes a dedicated **Hidden** tab for per-wallpaper restore + built-in 18+ filtering. |
 | **Scene Wallpaper Conversion & Time-of-Day** | One-click conversion of Wallpaper Engine **Scene** wallpapers into seamless looping `.mp4` (using `wallpaper64.exe` + FFmpeg), including automatic multi-slot **Morning / Day / Dusk / Night** extraction, real-time time-of-day switching, safe cancel confirmation, and zero-residue temp cleanup. |
-| **Adaptive Context & Quota Status Bar** | Slim `25px` full-pill (`9999px`) status bar perched cleanly above the composer: transparent at rest so wallpapers and official holiday snowfall shine behind the metrics, smoothly turning into frosted glass on hover with a matching glass detail popover (unifying panel entry and auto-hiding the redundant corner button). Offers three customizable overlap modes — **Bottom Fade**, **Ambient Watermark** (with live idle-opacity slider), and **Reserved Row** — plus a master toggle and per-metric switches for **Context Window, Token Count, Cache Hit Rate, Custom Limit & Warning Threshold, Official-Icon Model Label, and Gemini / Claude 5h & Weekly Quotas**, with built-in `agy` CLI detection, one-click auto-install, and browser OAuth refresh. |
+| **Adaptive Context & Quota Status Bar (Standalone Minimalist Mode Supported)** | Slim `25px` full-pill (`9999px`) status bar perched cleanly above the composer: transparent at rest so wallpapers and official holiday snowfall shine behind the metrics, smoothly turning into frosted glass on hover with a matching glass detail popover. **Includes a standalone "Status Bar Only" mode (`usage-only`)** for users who prefer the native Antigravity UI without wallpapers — skips wallpaper injection & Steam scanning completely, comes with a built-in **Display Settings** popover, and can switch to/from Full Wallpaper mode anytime with one click. Offers **Bottom Fade**, **Ambient Watermark**, and **Reserved Row** overlap modes, customizable metrics, and built-in `agy` CLI detection, one-click install, and browser OAuth refresh. |
 | **Optional DIY Parallel Splash Screen** | Disabled by default so new users get zero surprise popups. Turn it on anytime in the **Splash** tab to play your own `.mp4 / .wmv / .mov` video (or the built-in minimalist sparkle animation) in parallel while Antigravity cold-starts, with multi-monitor DWM 1:1 window tracking. |
 
 ---
@@ -112,29 +112,40 @@ Desktop / Start Menu Shortcut
 
 ### Option A: Let Antigravity Agent Install It for You (Easiest)
 
-Using the Windows **Antigravity** desktop app? You do **not** need any extra CLI tool, Git, or even Node.js pre-installed — simply paste this into the Antigravity chat:
+Using the Windows **Antigravity** desktop app? You do **not** need any extra CLI tool, Git, or even Node.js pre-installed — simply paste either prompt into the Antigravity chat:
 
+- **Full Version (Dynamic Wallpaper + Frosted Glass + Status Bar)**:
 ```text
 Please install this project for me: https://github.com/memory-echo/antigravity-wallpaper
 ```
 
-The agent will install into a stable folder, set up the runtime if needed, and seamlessly update your existing Antigravity shortcuts (with automatic backup and zero extra icons). When it finishes, just **close and reopen Antigravity normally** and the floating wallpaper button will appear in the bottom-right corner.
+- **Status Bar Only (Minimalist Native UI, No Wallpaper)**:
+```text
+Please install this project in status-bar-only mode (no wallpaper): https://github.com/memory-echo/antigravity-wallpaper
+```
+
+The agent will install into a stable folder, set up the runtime if needed, and seamlessly update your existing Antigravity shortcuts (with automatic backup and zero extra icons). When it finishes, just **close and reopen Antigravity normally** — both modes can be switched live anytime inside the UI settings without reinstalling.
 
 <details>
 <summary><b>🤖 Instructions for AI Agents (strictly follow; full guide in <code>AGENTS.md</code>)</b></summary>
 
 1. **Check OS**: Windows 10/11 only (stop and inform the user on other platforms).
-2. **Use a persistent directory**: Default to `%LOCALAPPDATA%\antigravity-wallpaper` (unless the user specifies another path; **never** clone into `%TEMP%` or an unrelated workspace).
+2. **Choose mode**: Supports `-Mode full` (Wallpaper + Status Bar) and `-Mode usage-only` (Status Bar Only, vanilla UI untouched). If the user already asked for status-bar-only / no wallpaper, pass `-Mode usage-only`; on updates, omit `-Mode` to preserve their existing `appMode`; on a fresh install with no preference stated, briefly ask the user to choose between Full and Status Bar Only.
+3. **Use a persistent directory**: Default to `%LOCALAPPDATA%\antigravity-wallpaper` (unless the user specifies another path; **never** clone into `%TEMP%` or an unrelated workspace).
    - Update an existing Git checkout with `git pull --ff-only`. Update an existing ZIP installation with the ZIP method even if Git is now available.
    - For a new installation in an empty directory, clone with Git or extract the contents of the [main ZIP](https://github.com/memory-echo/antigravity-wallpaper/archive/refs/heads/main.zip). Preserve `config.json`, `custom-wallpapers/`, `splash/`, `backup/`, and `tools/` on updates.
-3. **Ensure Node.js 22+**: If missing or `< 22`, ask the user and install via `winget install -e --id OpenJS.NodeJS.LTS`, or extract the official Node 22 LTS Windows x64 `.zip` into `<installDir>\tools\node\` (`launch.ps1` auto-detects `tools\node\node.exe` without admin rights).
-4. **Skip `npm install`** (zero external dependencies). Optionally run `npm run check`.
-5. **Update existing shortcuts non-interactively (zero duplicate icons)**:
+4. **Ensure Node.js 22+**: If missing or `< 22`, ask the user and install via `winget install -e --id OpenJS.NodeJS.LTS`, or extract the official Node 22 LTS Windows x64 `.zip` into `<installDir>\tools\node\` (`launch.ps1` auto-detects `tools\node\node.exe` without admin rights).
+5. **Skip `npm install`** (zero external dependencies). Optionally run `npm run check`.
+6. **Update existing shortcuts non-interactively (zero duplicate icons)**:
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\antigravity-wallpaper\apply-shortcut.ps1"
+   # Full mode (Wallpaper + Status Bar)
+   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\antigravity-wallpaper\apply-shortcut.ps1" -Mode full
+
+   # Status Bar Only mode (Minimalist Vanilla UI)
+   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\antigravity-wallpaper\apply-shortcut.ps1" -Mode usage-only
    ```
-   *(Automatically backs up and updates existing Desktop / Start Menu / pinned Taskbar shortcuts; only pass `-Dedicated` if the user explicitly asks for a separate desktop icon.)*
-6. **Never self-terminate or block on GUI**: Do **not** run `launch.vbs`, `install-shortcut.vbs`, `launch.ps1`, `npm start`, or kill `Antigravity.exe`. Finish by telling the user to **close and reopen Antigravity normally**.
+   *(Automatically backs up and updates existing Desktop / Start Menu / pinned Taskbar shortcuts; omit `-Mode` on updates to keep the current mode; only pass `-Dedicated` if the user explicitly asks for a separate desktop icon.)*
+7. **Never self-terminate or block on GUI**: Do **not** run `launch.vbs`, `install-shortcut.vbs`, `launch.ps1`, `npm start`, or kill `Antigravity.exe`. Finish by telling the user to **close and reopen Antigravity normally**.
 
 </details>
 
@@ -155,11 +166,12 @@ cd antigravity-wallpaper
 
 #### 3. Bind shortcuts with zero terminal commands (double-click!)
 - **Bind your existing shortcuts (recommended):** Double-click **`install-shortcut.vbs`**!
-  - Defaults to seamlessly updating your existing Antigravity shortcuts (Desktop, Start Menu, and pinned Taskbar icon — auto-backed up to `backup/`, zero extra desktop icons). Once done, **close and reopen Antigravity normally** and the floating wallpaper button will appear in the bottom-right corner.
-  - Prefer leaving the original shortcut untouched? Pick **Create Dedicated Shortcut** in the dialog (`Antigravity (Wallpaper).lnk`).
-- **Just want to try it once without touching shortcuts?** Double-click **`launch.vbs`**. If Antigravity is already open in vanilla mode, a light-themed card offers a one-click **"Restart & Enable Wallpaper"** button.
+  - Step 1 lets you choose between **Full (Wallpaper + Status Bar)** and **Status Bar Only (Minimalist Native UI)** — and you can switch anytime inside the UI without reinstalling.
+  - Step 2 defaults to seamlessly updating your existing Antigravity shortcuts (Desktop, Start Menu, and pinned Taskbar icon — auto-backed up to `backup/`, zero extra desktop icons). Once done, **close and reopen Antigravity normally**!
+  - Prefer leaving the original shortcut untouched? Pick **Create Dedicated Shortcut** in the dialog.
+- **Just want to try it once without touching shortcuts?** Double-click **`launch.vbs`**. If Antigravity is already open in vanilla mode, a light-themed card offers a one-click restart button.
 
-*(Prefer CLI? Run `powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1` to update existing shortcuts in place, or add `-Dedicated` / `-ShortcutPath` for a separate shortcut.)*
+*(Prefer CLI? Run `powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1 -Mode full` or `-Mode usage-only` to update existing shortcuts in place, and optionally add `-Dedicated` / `-ShortcutPath` for a separate shortcut.)*
 
 #### 4. (Optional) Enable Scene Wallpaper Conversion
 If you own Steam **Wallpaper Engine** and want one-click **Scene** conversion, install FFmpeg once:
@@ -189,11 +201,13 @@ Double-click **`restore-shortcut.vbs`** or run `powershell -ExecutionPolicy Bypa
 
 ## Usage Tips
 
-### Adaptive Glass Context & Quota Status Bar (New in `v1.3`)
-A slim `24px` full-pill status bar integrates directly above the composer in Antigravity's native host font and frosted-glass aesthetic. Hover for a unified translucent detail popover and click **Display Settings** to open the control panel (click anywhere outside the panel to dismiss):
-- **Styles & Clean Workspace**: Switch live between **Frosted Glass** and **Transparent** styles without occluding official holiday overlays (such as snowfall). Automatically hides the redundant bottom-right corner button while mounted and restores it whenever the status bar is turned off.
-- **Real-Time Local Context Monitoring (Zero Extra Dependencies)**: Incrementally parses local `transcript.jsonl` to track exact live token usage, remaining percentage, and cache hit rate. Customize the context window limit (`Auto: Gemini 512K / Claude 200K`, `200K`, `512K`, `1M`, or custom slider), warning threshold (`50K–900K`), and warning toggle live in the panel.
-- **Official Account Quotas (Gemini / Claude)**: Displays official Gemini & Claude icons and automatically follows the active model on a crisp single line. Powered by the optional official Antigravity CLI (`agy`) with built-in one-click installation and browser OAuth refresh right inside the panel.
+### Adaptive Context & Quota Status Bar (`v1.4`: Standalone Status-Bar-Only Mode)
+A slim `25px` full-pill status bar perches cleanly above the composer — transparent at rest so wallpapers and holiday effects shine behind it, smoothly fading into frosted glass on hover with a matching detail popover. Click **Display Settings** in the popover to configure everything live:
+- **Standalone Status-Bar-Only Mode (`usage-only`)**: Prefer Antigravity's clean native UI without wallpapers? Choose **Status Bar Only** in the installer dialog (or via Agent `-Mode usage-only`) — skips wallpaper injection, floating panel, Steam/Workshop scanning, and splash screens entirely, adapts natively to Light & Dark themes, and includes a built-in **Display Settings** view right inside the popover.
+- **Free Toggle with Mini Corner Icon & Hot Mode Switching**: In standalone mode, toggle the status bar OFF anytime from Display Settings to collapse it into a draggable `34×34` glass corner icon (click to reopen instantly). Switch live between **Status Bar Only** and **Full Wallpaper Mode** anytime with one click and zero restart.
+- **Three Overlap Modes**: Choose between **Bottom Fade** (default), **Ambient Watermark** (with a live idle-opacity slider), and **Reserved Row** to match your reading preference.
+- **Real-Time Local Context Monitoring (Zero Extra Dependencies)**: Incrementally parses local `transcript.jsonl` to track exact live token usage, remaining percentage, and cache hit rate. Customize the context window limit (`Auto: Gemini 512K / Claude 200K`, `200K`, `512K`, `1M`, or custom slider), warning threshold (`50K–900K`), and warning toggle live.
+- **Official Account Quotas (Gemini / Claude)**: Displays official Gemini & Claude icons and automatically follows the active model on a crisp single line. Powered by the optional official Antigravity CLI (`agy`) with built-in one-click installation and browser OAuth refresh.
 
 ### Adding Local Wallpapers
 Open the floating panel → **Custom** tab → click **Folder** (or open `custom-wallpapers/`), drop any video/GIF/image inside, then click **Refresh**.
@@ -216,6 +230,7 @@ The sensitive-content filter also covers converted Scenes and their thumbnails. 
 
 ### Configuration (`config.json`)
 `config.json` is generated automatically on first save. You can reference [`config.example.json`](config.example.json) for all available fields, including advanced overrides:
+- `appMode`: `full` (Wallpaper + Status Bar) or `usage-only` (Status Bar Only minimalist mode — skips wallpaper injection and library scanning)
 - `themeMode`: `auto` (follows Antigravity Light/Dark), `light`, or `dark`
 - `workshopScope`: `current-account` (default: active Steam account subscriptions), `installed` (all valid installed items), or `custom-only`
 - `antigravityExe`: custom path to `Antigravity.exe` (leave empty for auto-detection)
@@ -271,6 +286,12 @@ Nothing was broken or deleted. When Antigravity's built-in updater finishes, it 
 > ```powershell
 > powershell -ExecutionPolicy Bypass -File .\apply-shortcut.ps1 -Dedicated
 > ```
+
+### Can I use the context & quota status bar alone without wallpapers?
+Yes! Built-in **Status Bar Only (`usage-only`)** mode keeps the vanilla Antigravity UI untouched:
+- **Via Agent**: Ask Antigravity to install in status-bar-only mode (`apply-shortcut.ps1 -Mode usage-only`).
+- **Via GUI Installer**: Double-click `install-shortcut.vbs` and pick **Status Bar Only (Minimalist Native UI)** on Step 1.
+- **Toggle & Hot-Switch Anytime**: You can collapse the status bar into a draggable bottom-right mini icon from Display Settings (click to reopen), or switch live to Full Wallpaper mode with one click and no restart.
 
 ### Do I need Wallpaper Engine or FFmpeg to use this?
 No. Both are completely optional. Without them, you can still use any local video, GIF, or image dropped into `custom-wallpapers/`, plus the frosted-glass controls and optional DIY splash screen.

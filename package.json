@@ -1,8 +1,8 @@
 {
   "name": "antigravity-wallpaper",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "type": "module",
-  "description": "Non-invasive dynamic wallpaper, adaptive frosted-glass theme (Light & Dark), live context & quota status bar, and optional DIY parallel splash companion for Antigravity (Windows).",
+  "description": "Non-invasive live context & quota status bar (standalone minimalist mode supported), dynamic wallpaper, Wallpaper Engine Scene & Time-of-Day converter, adaptive frosted-glass UI, and optional DIY splash for Antigravity (Windows).",
   "author": "memory-echo",
   "license": "MIT",
   "os": [
@@ -26,13 +26,14 @@
   },
   "keywords": [
     "antigravity",
-    "wallpaper",
+    "google-antigravity",
+    "antigravity-status-bar",
+    "status-bar",
+    "quota-monitor",
+    "context-window",
+    "dynamic-wallpaper",
     "wallpaper-engine",
     "frosted-glass",
-    "status-bar",
-    "splash-screen",
-    "windows",
-    "cdp",
-    "theme"
+    "windows"
   ]
 }

@@ -437,3 +437,150 @@ test('status bar and wallpaper panel usage tab sync styles, toggles, theme and a
   const result = /<output id="result">([\s\S]*?)<\/output>/.exec(stdout)?.[1];
   assert.equal(result, 'passed');
 });
+
+async function exerciseStandaloneUsageBar() {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const check = (ok, msg) => {
+    if (!ok) throw new Error(msg);
+  };
+  try {
+    await wait(500);
+    check(!document.getElementById('agy-wp-host'), 'wallpaper panel should not exist in standalone mode');
+    const ubHost = document.getElementById('agy-usage-status-bar');
+    check(Boolean(ubHost && ubHost.shadowRoot), 'standalone status bar host mounted');
+    check(ubHost.getAttribute('data-wp-active') === '0', 'vanilla no-wallpaper theme active');
+    check(ubHost.getAttribute('data-theme') === 'light', 'initial vanilla light theme detected');
+    const sh = ubHost.shadowRoot;
+
+    // Click bar to pin popover, then open built-in Display Settings
+    sh.querySelector('.bar').click();
+    await wait(120);
+    const setBtn = sh.getElementById('ubOpenSettingsBtn');
+    check(Boolean(setBtn && setBtn.textContent.includes('显示设置')), 'Display Settings button visible without wallpaper panel');
+    setBtn.click();
+    await wait(100);
+    const popover = sh.querySelector('.popover');
+    check(popover.classList.contains('is-settings'), 'popover switched into built-in settings view');
+
+    // Toggle overlap mode to reserved
+    const reservedBtn = sh.querySelector('.set-pill[data-overlap="reserved"]');
+    check(Boolean(reservedBtn), 'overlap mode pill rendered');
+    reservedBtn.click();
+    await wait(120);
+    check(ubHost.getAttribute('data-overlap') === 'reserved', 'overlap mode updated immediately');
+    check(window.fixtureCfg.usageBar.overlapMode === 'reserved', 'overlap mode persisted via /api/config');
+
+    // Toggle theme to dark
+    const darkBtn = sh.querySelector('.set-pill[data-thememode="dark"]');
+    check(Boolean(darkBtn), 'theme mode pill rendered');
+    darkBtn.click();
+    await wait(120);
+    check(ubHost.getAttribute('data-theme') === 'dark', 'vanilla dark theme applied immediately');
+    check(window.fixtureCfg.themeMode === 'dark', 'themeMode persisted via /api/config');
+
+    // Toggle Claude metric chip off
+    const claudeChip = sh.querySelector('.set-chip[data-ubkey="showClaude"]');
+    check(Boolean(claudeChip && claudeChip.classList.contains('on')), 'Claude chip initially on');
+    claudeChip.click();
+    await wait(120);
+    check(window.fixtureCfg.usageBar.showClaude === false, 'showClaude toggle persisted');
+
+    // Toggle standalone master switch OFF -> collapses bar into bottom-right mini trigger icon
+    const enableSw = sh.getElementById('ubStandaloneEnableSwitch');
+    check(Boolean(enableSw && enableSw.getAttribute('aria-checked') === 'true'), 'standalone master switch initially on');
+    enableSw.click();
+    await wait(140);
+    check(!document.getElementById('agy-usage-status-bar')?.isConnected, 'status bar hidden after toggling off');
+    const miniHost = document.getElementById('agy-ub-mini-trigger');
+    check(Boolean(miniHost && miniHost.shadowRoot && miniHost.shadowRoot.getElementById('ubMiniTriggerBtn')), 'bottom-right mini trigger shown when bar is off');
+    check(window.fixtureCfg.usageBar.enabled === false, 'usageBar.enabled=false persisted');
+
+    // Click mini trigger -> reopens status bar and hides mini trigger
+    miniHost.shadowRoot.getElementById('ubMiniTriggerBtn').click();
+    await wait(160);
+    check(Boolean(document.getElementById('agy-usage-status-bar')?.isConnected), 'status bar reopened via mini trigger');
+    check(!document.getElementById('agy-ub-mini-trigger'), 'mini trigger hidden once status bar is back');
+    check(window.fixtureCfg.usageBar.enabled === true, 'usageBar.enabled=true persisted');
+
+    // Reopen settings and click Enable Full Wallpaper Mode button
+    const sh2 = document.getElementById('agy-usage-status-bar').shadowRoot;
+    sh2.querySelector('.bar').click();
+    await wait(100);
+    sh2.getElementById('ubOpenSettingsBtn').click();
+    await wait(100);
+    const enableFullBtn = sh2.getElementById('ubEnableFullModeBtn');
+    check(Boolean(enableFullBtn), 'Enable Full Wallpaper Mode button present');
+    enableFullBtn.click();
+    await wait(120);
+    check(window.fixtureCfg.appMode === 'full' && window.fixtureCfg.enabled === true, 'full mode upgrade persisted');
+    check(!sh2.querySelector('.popover').classList.contains('is-settings'), 'settings view closed after switching to full mode');
+
+    document.getElementById('result').textContent = 'passed';
+  } catch (err) {
+    document.getElementById('result').textContent = String(err.stack || err);
+  }
+}
+
+test('standalone usage-only status bar works without wallpaper panel and provides built-in settings & mode switch', { skip: !chromium }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'agy-ub-standalone-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }));
+  await copyFile(new URL('../usage-bar-inject.js', import.meta.url), path.join(root, 'usage-bar-inject.js'));
+
+  const page = path.join(root, 'standalone.html');
+  await writeFile(
+    page,
+    [
+      '<!doctype html><meta charset="utf-8"><title>Standalone Usage Bar</title>',
+      '<body style="margin:0;padding:24px;background:#ffffff;color:#111827">',
+      '<div id="root" style="width:860px;height:680px;display:flex;flex-direction:column;justify-content:flex-end;color:#111827">',
+      '  <div class="overflow-y-auto" style="flex:1;overflow:auto"><div data-testid="user-message-content">Hello</div></div>',
+      '  <div class="composer-shell"><div class="surface-composer" style="border:1px solid #d1d5db;border-radius:16px;padding:12px;width:680px;min-height:60px"><div data-lexical-editor="true" contenteditable="true"></div></div></div>',
+      '</div>',
+      '<output id="result">pending</output>',
+      '<script>',
+      'window.fixtureCfg = { appMode: "usage-only", enabled: false, themeMode: "auto", usageBar: { enabled: true, overlapMode: "fade", showGemini: true, showClaude: true, showFiveHour: true, showWeekly: true, showContext: true, showModelName: true } };',
+      'window.__AGY_WP_BOOTSTRAP__ = { serverUrl: "http://127.0.0.1:17823", session: "standalone-sess", apiToken: "tok", version: "1.3.2", config: window.fixtureCfg };',
+      'const snap = {',
+      '  generatedAt: Date.now(),',
+      '  context: { model: "gemini-4-neon-high", modelLabel: "Gemini 4 Neon", modelFamily: "gemini", isNewChat: false, contextTokens: 120000, defaultContextLimit: 512000, contextLimit: 512000, recommendedLimit: 300000, overRecommended: false, usedPct: 23.4, remainingPct: 76.6, cacheHitRate: 90, lastCacheHitRate: 90, convCacheHitRate: 88, turnCount: 4, outputTokens: 500 },',
+      '  quota: { depStatus: "installed", depVersion: "1.5.19", fetchedAt: Date.now(), loading: false, authStatus: "ok", groups: { gemini: { key: "gemini", name: "Gemini", fiveH: { remainingPct: 72, resetMs: Date.now() + 7200000 }, weekly: { remainingPct: 91, resetMs: Date.now() + 172800000 } } } }',
+      '};',
+      'window.fetch = async (url, init = {}) => {',
+      '  const ep = new URL(url).pathname;',
+      '  if (ep.endsWith("/api/config")) {',
+      '    if (init.method === "POST" && init.body) {',
+      '      const p = JSON.parse(init.body);',
+      '      window.fixtureCfg = { ...window.fixtureCfg, ...p, usageBar: { ...(window.fixtureCfg.usageBar || {}), ...(p.usageBar || {}) } };',
+      '    }',
+      '    return new Response(JSON.stringify(window.fixtureCfg));',
+      '  }',
+      '  if (ep.endsWith("/api/usage/snapshot")) return new Response(JSON.stringify({ ok: true, snapshot: snap }));',
+      '  return new Response(JSON.stringify({ ok: true }));',
+      '};',
+      '</script>',
+      '<script src="usage-bar-inject.js"></script>',
+      '<script>window.addEventListener("load", (' + exerciseStandaloneUsageBar.toString() + '));</script>',
+    ].join('\n'),
+    'utf8'
+  );
+
+  const { stdout } = await promisify(execFile)(
+    chromium,
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--disable-extensions',
+      '--disable-background-networking',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--user-data-dir=' + path.join(root, 'profile'),
+      '--window-size=1100,820',
+      '--virtual-time-budget=5000',
+      '--dump-dom',
+      pathToFileURL(page).href,
+    ],
+    { windowsHide: true, timeout: 30000, maxBuffer: 2 * 1024 * 1024 }
+  );
+  const result = /<output id="result">([\s\S]*?)<\/output>/.exec(stdout)?.[1];
+  assert.equal(result, 'passed');
+});

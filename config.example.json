@@ -1,4 +1,5 @@
 {
+  "appMode": "full",
   "enabled": true,
   "paused": false,
   "hideAdult": true,

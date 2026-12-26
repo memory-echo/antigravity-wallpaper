@@ -3,11 +3,15 @@
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   if (window !== window.top) return;
 
-  const USAGE_BAR_VER = 16;
+  const USAGE_BAR_VER = 18;
+  const initBoot = (window.__AGY_WP_BOOTSTRAP__ && typeof window.__AGY_WP_BOOTSTRAP__ === 'object')
+    ? window.__AGY_WP_BOOTSTRAP__
+    : {};
+  const initSession = typeof initBoot.session === 'string' ? initBoot.session : '';
   const existing = window.__AGY_USAGE_BAR_INST__;
-  if (existing && window.__AGY_USAGE_BAR_VER__ === USAGE_BAR_VER) {
-    if (window.__AGY_WP_BOOTSTRAP__?.config && typeof window.__AGY_USAGE_BAR_APPLY__ === 'function') {
-      window.__AGY_USAGE_BAR_APPLY__(window.__AGY_WP_BOOTSTRAP__.config);
+  if (existing && window.__AGY_USAGE_BAR_VER__ === USAGE_BAR_VER && window.__AGY_USAGE_BAR_SESSION__ === initSession) {
+    if (initBoot.config && typeof window.__AGY_USAGE_BAR_APPLY__ === 'function') {
+      window.__AGY_USAGE_BAR_APPLY__(initBoot.config);
     }
     if (typeof existing.onReconnect === 'function') {
       existing.onReconnect();
@@ -19,6 +23,7 @@
   }
 
   const HOST_ID = 'agy-usage-status-bar';
+  const MINI_TRIGGER_ID = 'agy-ub-mini-trigger';
   const SCROLLER_FADE_STYLE_ID = 'agy-ub-scroller-fade-style';
   const RING_R = 5.3;
   const RING_C = 2 * Math.PI * RING_R;
@@ -115,6 +120,9 @@
     lastHasMessages: false,
     hovered: false,
     pinned: false,
+    settingsOpen: false,
+    configError: '',
+    modeSwitching: false,
     copiedCmd: false,
     hoverOpenTimer: null,
     hoverCloseTimer: null,
@@ -126,6 +134,8 @@
     host: null,
     shadow: null,
     refs: null,
+    miniHost: null,
+    miniBtn: null,
     fadedScroller: null,
   };
 
@@ -1147,6 +1157,178 @@
         font-size: 11.2px;
         color: var(--ub-text-muted);
       }
+
+      /* Built-in Standalone Settings View (when wallpaper panel is not loaded) */
+      .popover.is-settings {
+        width: min(352px, calc(100vw - 24px));
+        max-height: min(72vh, 490px);
+        overflow-y: auto;
+        scrollbar-width: thin;
+      }
+      .set-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 0 2px;
+      }
+      .set-title {
+        font-size: 12.2px;
+        font-weight: 600;
+        color: var(--ub-text);
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .set-tag {
+        font-size: 10px;
+        font-weight: 600;
+        padding: 1px 6px;
+        border-radius: 9999px;
+        background: color-mix(in oklab, var(--ub-primary) 13%, transparent);
+        color: var(--ub-primary);
+      }
+      .set-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .set-label {
+        font-size: 11.2px;
+        color: var(--ub-text-sub);
+        font-weight: 500;
+      }
+      .set-sub {
+        font-size: 10.6px;
+        line-height: 1.45;
+        color: var(--ub-text-muted);
+      }
+      .set-pills {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 2px;
+        border-radius: 8px;
+        background: var(--ub-btn-bg);
+        border: 1px solid var(--ub-btn-border);
+      }
+      .set-pill {
+        appearance: none;
+        border: none;
+        background: transparent;
+        color: var(--ub-text-sub);
+        font-size: 10.8px;
+        font-weight: 500;
+        padding: 3px 7px;
+        border-radius: 6px;
+        cursor: pointer;
+        transition: background 0.14s ease, color 0.14s ease;
+      }
+      .set-pill:hover {
+        color: var(--ub-text);
+      }
+      .set-pill.active {
+        background: var(--ub-primary);
+        color: #ffffff;
+      }
+      .set-chip-grid {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .set-chip {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 8px;
+        border-radius: 9999px;
+        border: 1px solid var(--ub-btn-border);
+        background: var(--ub-btn-bg);
+        color: var(--ub-text-muted);
+        font-size: 10.8px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+      }
+      .set-chip:hover {
+        background: var(--ub-btn-hover);
+        color: var(--ub-text);
+      }
+      .set-chip.on {
+        border-color: color-mix(in oklab, var(--ub-primary) 42%, transparent);
+        background: color-mix(in oklab, var(--ub-primary) 13%, transparent);
+        color: var(--ub-text);
+      }
+      .set-chip-dot {
+        width: 5px;
+        height: 5px;
+        border-radius: 9999px;
+        background: currentColor;
+        opacity: 0.4;
+      }
+      .set-chip.on .set-chip-dot {
+        background: var(--ub-primary);
+        opacity: 1;
+      }
+      .set-slider-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .set-slider-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 10.8px;
+        color: var(--ub-text-sub);
+      }
+      .set-slider {
+        width: 100%;
+        height: 4px;
+        accent-color: var(--ub-primary);
+        cursor: pointer;
+      }
+      .set-err {
+        font-size: 10.8px;
+        color: var(--ub-danger);
+      }
+      .set-switch {
+        position: relative;
+        width: 34px;
+        height: 19px;
+        border-radius: 9999px;
+        border: 1px solid var(--ub-btn-border);
+        background: var(--ub-ring-track);
+        cursor: pointer;
+        padding: 0;
+        flex-shrink: 0;
+        transition: background 0.16s ease, border-color 0.16s ease;
+      }
+      .set-switch::after {
+        content: '';
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 13px;
+        height: 13px;
+        border-radius: 9999px;
+        background: #ffffff;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+        transition: transform 0.16s ease;
+      }
+      .set-switch.on {
+        background: var(--ub-primary);
+        border-color: var(--ub-primary);
+      }
+      .set-switch.on::after {
+        transform: translateX(15px);
+      }
+      .set-switch:focus-visible {
+        outline: 2px solid var(--ub-focus);
+        outline-offset: 2px;
+      }
     `;
 
     const wrap = document.createElement('div');
@@ -1186,8 +1368,12 @@
     const togglePin = (e) => {
       e.stopPropagation();
       state.pinned = !state.pinned;
+      if (!state.pinned && state.settingsOpen) {
+        state.settingsOpen = false;
+        renderPopoverContent(state.snapshot);
+      }
       syncPopoverVisibility();
-      if (state.pinned) {
+      if (state.pinned && !state.settingsOpen) {
         const authSt = getQuotaAuthStatus(state.snapshot);
         const depSt = getQuotaDepStatus(state.snapshot);
         refreshSnapshot(authSt === 'ok' && depSt === 'installed');
@@ -1203,6 +1389,10 @@
         e.preventDefault();
         state.pinned = false;
         state.hovered = false;
+        if (state.settingsOpen) {
+          state.settingsOpen = false;
+          renderPopoverContent(state.snapshot);
+        }
         syncPopoverVisibility();
       }
     });
@@ -1339,9 +1529,14 @@
     return { wrap: span, txtGroup };
   }
 
+  function hasWallpaperPanel() {
+    return typeof window.__AGY_WP_OPEN_TAB__ === 'function';
+  }
+
   function openWallpaperTab(tabName) {
     state.pinned = false;
     state.hovered = false;
+    state.settingsOpen = false;
     syncPopoverVisibility();
     if (typeof window.__AGY_WP_OPEN_TAB__ === 'function') {
       window.__AGY_WP_OPEN_TAB__(tabName || 'all');
@@ -1350,8 +1545,430 @@
     }
   }
 
+  async function saveConfigPatch(patch, reRenderSettings) {
+    if (state.disposed) return null;
+    state.configError = '';
+    const saved = await callUsageApi('/api/config', patch, 10000);
+    if (state.disposed) return null;
+    if (!saved || typeof saved !== 'object') {
+      state.configError = '设置尚未保存，请检查本地服务';
+      if (state.settingsOpen) renderSettingsPopover();
+      return null;
+    }
+    if (window.__AGY_WP_BOOTSTRAP__) {
+      window.__AGY_WP_BOOTSTRAP__.config = saved;
+    }
+    applyExternalConfig(saved);
+    if (reRenderSettings && state.settingsOpen) {
+      renderSettingsPopover();
+    }
+    return saved;
+  }
+
+  function saveUsageSubPatch(subPatch) {
+    const nextUb = { ...state.ubConfig, ...subPatch };
+    state.ubConfig = normalizeUsageBarCfg({ usageBar: nextUb });
+    state.fullConfig = { ...state.fullConfig, usageBar: { ...(state.fullConfig.usageBar || {}), ...subPatch } };
+    if (!state.ubConfig.enabled) {
+      unmountHost();
+      syncMiniTrigger();
+    } else {
+      syncMiniTrigger();
+      ensureMounted();
+      renderSnapshot(true);
+      if (state.settingsOpen) renderSettingsPopover();
+    }
+    return saveConfigPatch({ usageBar: subPatch }, true);
+  }
+
+  function renderSettingsPopover() {
+    if (!state.refs || !state.refs.popover) return;
+    const popover = state.refs.popover;
+    popover.classList.add('is-settings');
+    popover.replaceChildren();
+
+    const ub = state.ubConfig;
+    const themeMode = (state.fullConfig && (state.fullConfig.themeMode === 'light' || state.fullConfig.themeMode === 'dark'))
+      ? state.fullConfig.themeMode
+      : 'auto';
+
+    // Header
+    const head = document.createElement('div');
+    head.className = 'set-head';
+    const title = document.createElement('div');
+    title.className = 'set-title';
+    title.textContent = '状态条显示设置';
+    const tag = document.createElement('span');
+    tag.className = 'set-tag';
+    tag.textContent = '纯状态条';
+    title.appendChild(tag);
+
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'pop-btn';
+    backBtn.id = 'ubSettingsBackBtn';
+    backBtn.textContent = '返回';
+    backBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.settingsOpen = false;
+      popover.classList.remove('is-settings');
+      renderPopoverContent(state.snapshot);
+    });
+    head.appendChild(title);
+    head.appendChild(backBtn);
+    popover.appendChild(head);
+
+    // Card 0: Master toggle (collapses bar into bottom-right mini trigger icon)
+    const masterCard = document.createElement('div');
+    masterCard.className = 'pop-card';
+    const mRow = document.createElement('div');
+    mRow.className = 'set-row';
+    const mLbl = document.createElement('span');
+    mLbl.className = 'set-label';
+    mLbl.textContent = '启用输入框上方状态条';
+    const mSw = document.createElement('button');
+    mSw.type = 'button';
+    mSw.id = 'ubStandaloneEnableSwitch';
+    mSw.className = 'set-switch' + (ub.enabled ? ' on' : '');
+    mSw.setAttribute('role', 'switch');
+    mSw.setAttribute('aria-checked', ub.enabled ? 'true' : 'false');
+    mSw.setAttribute('aria-label', '启用或关闭输入框上方状态条');
+    mSw.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const nextEnabled = !state.ubConfig.enabled;
+      if (!nextEnabled) {
+        state.settingsOpen = false;
+        state.pinned = false;
+        state.hovered = false;
+      }
+      saveUsageSubPatch({ enabled: nextEnabled });
+    });
+    mRow.appendChild(mLbl);
+    mRow.appendChild(mSw);
+    masterCard.appendChild(mRow);
+    const mSub = document.createElement('div');
+    mSub.className = 'set-sub';
+    mSub.textContent = '关闭后状态条会隐藏，并在右下角保留迷你图标，点击图标可随时重新打开。';
+    masterCard.appendChild(mSub);
+    popover.appendChild(masterCard);
+
+    // Card 1: Overlap mode & idle opacity
+    const ovCard = document.createElement('div');
+    ovCard.className = 'pop-card';
+    const ovRow = document.createElement('div');
+    ovRow.className = 'set-row';
+    const ovLbl = document.createElement('span');
+    ovLbl.className = 'set-label';
+    ovLbl.textContent = '正文重叠方式';
+    const ovPills = document.createElement('div');
+    ovPills.className = 'set-pills';
+    const overlapItems = [
+      { key: 'fade', label: '正文渐隐', note: '状态条不占正文高度，底部重叠处正文柔和渐隐。' },
+      { key: 'watermark', label: '水印背景', note: '正文完整穿透，状态条平时淡化，悬停瞬间恢复清晰。' },
+      { key: 'reserved', label: '独立占位', note: '状态条独立占一行，与正文彻底错开不重叠。' },
+    ];
+    const curOverlap = ub.overlapMode || 'fade';
+    for (const item of overlapItems) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'set-pill' + (curOverlap === item.key ? ' active' : '');
+      b.dataset.overlap = item.key;
+      b.textContent = item.label;
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        saveUsageSubPatch({ overlapMode: item.key });
+      });
+      ovPills.appendChild(b);
+    }
+    ovRow.appendChild(ovLbl);
+    ovRow.appendChild(ovPills);
+    ovCard.appendChild(ovRow);
+
+    if (curOverlap === 'watermark') {
+      const idleOp = Math.min(0.85, Math.max(0.2, Number(ub.idleOpacity) || 0.45));
+      const sWrap = document.createElement('div');
+      sWrap.className = 'set-slider-wrap';
+      const sHead = document.createElement('div');
+      sHead.className = 'set-slider-head';
+      const sTitle = document.createElement('span');
+      sTitle.textContent = '静止浓度（悬停恢复清晰）';
+      const sVal = document.createElement('span');
+      sVal.textContent = Math.round(idleOp * 100) + '%';
+      sHead.appendChild(sTitle);
+      sHead.appendChild(sVal);
+      const rng = document.createElement('input');
+      rng.type = 'range';
+      rng.className = 'set-slider';
+      rng.min = '0.2';
+      rng.max = '0.85';
+      rng.step = '0.05';
+      rng.value = String(idleOp);
+      rng.addEventListener('input', () => {
+        const v = Math.round(Math.min(0.85, Math.max(0.2, Number(rng.value) || 0.45)) * 100) / 100;
+        sVal.textContent = Math.round(v * 100) + '%';
+        state.ubConfig = normalizeUsageBarCfg({ usageBar: { ...state.ubConfig, idleOpacity: v } });
+        renderSnapshot(true);
+      });
+      rng.addEventListener('change', () => {
+        const v = Math.round(Math.min(0.85, Math.max(0.2, Number(rng.value) || 0.45)) * 100) / 100;
+        saveUsageSubPatch({ idleOpacity: v });
+      });
+      sWrap.appendChild(sHead);
+      sWrap.appendChild(rng);
+      ovCard.appendChild(sWrap);
+    }
+    const ovNote = document.createElement('div');
+    ovNote.className = 'set-sub';
+    ovNote.textContent = (overlapItems.find((x) => x.key === curOverlap) || overlapItems[0]).note;
+    ovCard.appendChild(ovNote);
+    popover.appendChild(ovCard);
+
+    // Card 2: Visible metrics chips
+    const metricCard = document.createElement('div');
+    metricCard.className = 'pop-card';
+    const ctxSub = document.createElement('div');
+    ctxSub.className = 'set-label';
+    ctxSub.textContent = '上下文与会话（纯本地解析）';
+    metricCard.appendChild(ctxSub);
+
+    const ctxGrid = document.createElement('div');
+    ctxGrid.className = 'set-chip-grid';
+    const ctxItems = [
+      { key: 'showContext', label: '上下文余量' },
+      { key: 'showContextTokens', label: 'Token 数值' },
+      { key: 'showCacheHit', label: '缓存命中' },
+      { key: 'showContextWarning', label: '超线提醒' },
+      { key: 'showModelName', label: '当前模型' },
+    ];
+    for (const c of ctxItems) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'set-chip' + (ub[c.key] ? ' on' : '');
+      chip.dataset.ubkey = c.key;
+      chip.setAttribute('aria-pressed', ub[c.key] ? 'true' : 'false');
+      const dot = document.createElement('span');
+      dot.className = 'set-chip-dot';
+      const txt = document.createElement('span');
+      txt.textContent = c.label;
+      chip.appendChild(dot);
+      chip.appendChild(txt);
+      chip.addEventListener('click', (e) => {
+        e.stopPropagation();
+        saveUsageSubPatch({ [c.key]: !ub[c.key] });
+      });
+      ctxGrid.appendChild(chip);
+    }
+    metricCard.appendChild(ctxGrid);
+
+    const qSub = document.createElement('div');
+    qSub.className = 'set-label';
+    qSub.style.marginTop = '3px';
+    qSub.textContent = '官方账号额度（需 agy CLI）';
+    metricCard.appendChild(qSub);
+
+    const qGrid = document.createElement('div');
+    qGrid.className = 'set-chip-grid';
+    const qItems = [
+      { key: 'showGemini', label: 'Gemini' },
+      { key: 'showClaude', label: 'Claude' },
+      { key: 'showFiveHour', label: '5h 限额' },
+      { key: 'showWeekly', label: '周限额' },
+      { key: 'showCountdown', label: '倒计时' },
+    ];
+    for (const c of qItems) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'set-chip' + (ub[c.key] ? ' on' : '');
+      chip.dataset.ubkey = c.key;
+      chip.setAttribute('aria-pressed', ub[c.key] ? 'true' : 'false');
+      const dot = document.createElement('span');
+      dot.className = 'set-chip-dot';
+      const txt = document.createElement('span');
+      txt.textContent = c.label;
+      chip.appendChild(dot);
+      chip.appendChild(txt);
+      chip.addEventListener('click', (e) => {
+        e.stopPropagation();
+        saveUsageSubPatch({ [c.key]: !ub[c.key] });
+      });
+      qGrid.appendChild(chip);
+    }
+    metricCard.appendChild(qGrid);
+    popover.appendChild(metricCard);
+
+    // Card 3: Context limit & warning threshold
+    const limCard = document.createElement('div');
+    limCard.className = 'pop-card';
+    const limRow = document.createElement('div');
+    limRow.className = 'set-row';
+    const limLbl = document.createElement('span');
+    limLbl.className = 'set-label';
+    limLbl.textContent = '上下文总量上限';
+    const limPills = document.createElement('div');
+    limPills.className = 'set-pills';
+    const limitPresets = [
+      { val: 0, label: '自动' },
+      { val: 200, label: '200K' },
+      { val: 512, label: '512K' },
+      { val: 1000, label: '1M' },
+    ];
+    const curLim = Number(ub.contextLimitK || 0);
+    for (const p of limitPresets) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'set-pill' + (curLim === p.val ? ' active' : '');
+      b.dataset.limitk = String(p.val);
+      b.textContent = p.label;
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        saveUsageSubPatch({ contextLimitK: p.val });
+      });
+      limPills.appendChild(b);
+    }
+    limRow.appendChild(limLbl);
+    limRow.appendChild(limPills);
+    limCard.appendChild(limRow);
+
+    const warnAtK = Number(ub.contextWarnAtK || 300);
+    const wWrap = document.createElement('div');
+    wWrap.className = 'set-slider-wrap';
+    wWrap.style.opacity = ub.showContextWarning ? '1' : '0.5';
+    const wHead = document.createElement('div');
+    wHead.className = 'set-slider-head';
+    const wTitle = document.createElement('span');
+    wTitle.textContent = '超线提醒阈值';
+    const wVal = document.createElement('span');
+    wVal.textContent = warnAtK + 'K';
+    wHead.appendChild(wTitle);
+    wHead.appendChild(wVal);
+    const wRng = document.createElement('input');
+    wRng.type = 'range';
+    wRng.className = 'set-slider';
+    wRng.min = '50';
+    wRng.max = '900';
+    wRng.step = '10';
+    wRng.value = String(Math.min(900, Math.max(50, warnAtK)));
+    wRng.addEventListener('input', () => {
+      const v = Number(wRng.value) || 300;
+      wVal.textContent = v + 'K';
+      state.ubConfig = normalizeUsageBarCfg({ usageBar: { ...state.ubConfig, contextWarnAtK: v } });
+      renderSnapshot(true);
+    });
+    wRng.addEventListener('change', () => {
+      const v = Number(wRng.value) || 300;
+      saveUsageSubPatch({ contextWarnAtK: v });
+    });
+    wWrap.appendChild(wHead);
+    wWrap.appendChild(wRng);
+    limCard.appendChild(wWrap);
+    popover.appendChild(limCard);
+
+    // Card 4: Theme & switch to full wallpaper mode
+    const modeCard = document.createElement('div');
+    modeCard.className = 'pop-card';
+    const thRow = document.createElement('div');
+    thRow.className = 'set-row';
+    const thLbl = document.createElement('span');
+    thLbl.className = 'set-label';
+    thLbl.textContent = '状态条配色';
+    const thPills = document.createElement('div');
+    thPills.className = 'set-pills';
+    const themeItems = [
+      { key: 'auto', label: '自动' },
+      { key: 'light', label: '浅色' },
+      { key: 'dark', label: '深色' },
+    ];
+    for (const tItem of themeItems) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'set-pill' + (themeMode === tItem.key ? ' active' : '');
+      b.dataset.thememode = tItem.key;
+      b.textContent = tItem.label;
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.fullConfig = { ...state.fullConfig, themeMode: tItem.key };
+        renderSnapshot(true);
+        renderSettingsPopover();
+        saveConfigPatch({ themeMode: tItem.key }, true);
+      });
+      thPills.appendChild(b);
+    }
+    thRow.appendChild(thLbl);
+    thRow.appendChild(thPills);
+    modeCard.appendChild(thRow);
+
+    const wpRow = document.createElement('div');
+    wpRow.className = 'set-row';
+    wpRow.style.marginTop = '2px';
+    const wpDesc = document.createElement('span');
+    wpDesc.className = 'set-sub';
+    wpDesc.textContent = '想体验动态壁纸与磨砂玻璃界面？';
+    const wpBtn = document.createElement('button');
+    wpBtn.type = 'button';
+    wpBtn.className = 'pop-btn';
+    wpBtn.id = 'ubEnableFullModeBtn';
+    wpBtn.disabled = Boolean(state.modeSwitching);
+    wpBtn.textContent = state.modeSwitching ? '正在启用…' : '启用动态壁纸';
+    wpBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (state.modeSwitching) return;
+      state.modeSwitching = true;
+      renderSettingsPopover();
+      try {
+        const res = await saveConfigPatch({ appMode: 'full', enabled: true }, false);
+        if (res) {
+          state.settingsOpen = false;
+          state.pinned = false;
+          state.hovered = false;
+          popover.classList.remove('is-settings');
+          syncPopoverVisibility();
+          renderPopoverContent(state.snapshot);
+        }
+      } finally {
+        state.modeSwitching = false;
+      }
+    });
+    wpRow.appendChild(wpDesc);
+    wpRow.appendChild(wpBtn);
+    modeCard.appendChild(wpRow);
+    popover.appendChild(modeCard);
+
+    // Footer
+    const foot = document.createElement('div');
+    foot.className = 'pop-foot';
+    const statusTxt = document.createElement('span');
+    if (state.configError) {
+      statusTxt.className = 'set-err';
+      statusTxt.textContent = state.configError;
+    } else {
+      statusTxt.textContent = '更改自动保存并即时生效';
+    }
+    const doneBtn = document.createElement('button');
+    doneBtn.type = 'button';
+    doneBtn.className = 'pop-btn is-primary';
+    doneBtn.id = 'ubSettingsDoneBtn';
+    doneBtn.textContent = '完成';
+    doneBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.settingsOpen = false;
+      state.pinned = false;
+      state.hovered = false;
+      popover.classList.remove('is-settings');
+      syncPopoverVisibility();
+      renderPopoverContent(state.snapshot);
+    });
+    foot.appendChild(statusTxt);
+    foot.appendChild(doneBtn);
+    popover.appendChild(foot);
+  }
+
   function renderPopoverContent(snap) {
     const popover = state.refs.popover;
+    if (state.settingsOpen && !hasWallpaperPanel()) {
+      renderSettingsPopover();
+      return;
+    }
+    popover.classList.remove('is-settings');
     popover.replaceChildren();
     const ub = state.ubConfig;
     const ac = computeEffectiveContext(snap ? snap.context : null, ub);
@@ -1610,24 +2227,30 @@
     const btns = document.createElement('div');
     btns.className = 'pop-foot-btns';
 
-    if (typeof window.__AGY_WP_OPEN_TAB__ === 'function') {
-      const setBtn = document.createElement('button');
-      setBtn.type = 'button';
-      setBtn.className = 'pop-btn';
-      setBtn.id = 'ubOpenSettingsBtn';
-      setBtn.textContent = '显示设置';
-      setBtn.title = '打开壁纸与状态条控制面板';
-      if (window.__AGY_WP_HAS_UPDATE__) {
-        const uDot = document.createElement('span');
-        uDot.className = 'update-dot';
-        setBtn.appendChild(uDot);
-      }
-      setBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        openWallpaperTab('usage');
-      });
-      btns.appendChild(setBtn);
+    const setBtn = document.createElement('button');
+    setBtn.type = 'button';
+    setBtn.className = 'pop-btn';
+    setBtn.id = 'ubOpenSettingsBtn';
+    setBtn.textContent = '显示设置';
+    setBtn.title = hasWallpaperPanel() ? '打开壁纸与状态条控制面板' : '打开状态条显示设置';
+    if (hasWallpaperPanel() && window.__AGY_WP_HAS_UPDATE__) {
+      const uDot = document.createElement('span');
+      uDot.className = 'update-dot';
+      setBtn.appendChild(uDot);
     }
+    setBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (hasWallpaperPanel()) {
+        openWallpaperTab('usage');
+      } else {
+        state.settingsOpen = true;
+        state.pinned = true;
+        state.configError = '';
+        syncPopoverVisibility();
+        renderSettingsPopover();
+      }
+    });
+    btns.appendChild(setBtn);
 
     const depStatus = getQuotaDepStatus(snap);
     const authStatus = getQuotaAuthStatus(snap);
@@ -1680,7 +2303,7 @@
     popover.appendChild(foot);
   }
 
-  function renderSnapshot() {
+  function renderSnapshot(skipPopover) {
     if (state.disposed || !state.host || !state.refs) return;
     const ub = state.ubConfig;
     const idleOp = Math.min(0.85, Math.max(0.2, Number(ub.idleOpacity) || 0.45));
@@ -1873,7 +2496,12 @@
       items.appendChild(hint);
     }
 
-    renderPopoverContent(snap);
+    if (state.settingsOpen && hasWallpaperPanel()) {
+      state.settingsOpen = false;
+    }
+    if (!skipPopover && !state.settingsOpen) {
+      renderPopoverContent(snap);
+    }
   }
 
   function isBlankNewChat() {
@@ -2237,6 +2865,10 @@
   const onDocClick = (e) => {
     if (state.pinned && state.host && !state.host.contains(e.target)) {
       state.pinned = false;
+      if (state.settingsOpen) {
+        state.settingsOpen = false;
+        renderPopoverContent(state.snapshot);
+      }
       syncPopoverVisibility();
     }
   };
@@ -2245,6 +2877,10 @@
     if (!state.ubConfig.enabled) return;
     if (e && e.key === 'Escape' && state.pinned) {
       state.pinned = false;
+      if (state.settingsOpen) {
+        state.settingsOpen = false;
+        renderPopoverContent(state.snapshot);
+      }
       syncPopoverVisibility();
       return;
     }
@@ -2258,6 +2894,195 @@
     }
   };
 
+  function removeMiniTrigger() {
+    if (state.miniHost && state.miniHost.parentElement) {
+      try { state.miniHost.parentElement.removeChild(state.miniHost); } catch (_) {}
+    }
+    state.miniHost = null;
+    state.miniBtn = null;
+  }
+
+  function applyMiniTriggerPos() {
+    if (!state.miniBtn) return;
+    const bp = (state.fullConfig && state.fullConfig.buttonPos && typeof state.fullConfig.buttonPos === 'object')
+      ? state.fullConfig.buttonPos
+      : { right: 18, bottom: 18 };
+    const maxR = Math.max(8, window.innerWidth - 44);
+    const maxB = Math.max(8, window.innerHeight - 44);
+    const right = Math.min(maxR, Math.max(8, Number(bp.right) || 18));
+    const bottom = Math.min(maxB, Math.max(8, Number(bp.bottom) || 18));
+    state.miniBtn.style.right = right + 'px';
+    state.miniBtn.style.bottom = bottom + 'px';
+  }
+
+  function syncMiniTrigger() {
+    if (state.disposed) {
+      removeMiniTrigger();
+      return;
+    }
+    const shouldShow = !hasWallpaperPanel() && !state.ubConfig.enabled;
+    if (!shouldShow) {
+      removeMiniTrigger();
+      return;
+    }
+    const isDark = detectDarkTheme();
+    if (state.miniHost && state.miniHost.isConnected && state.miniBtn) {
+      state.miniHost.setAttribute('data-theme', isDark ? 'dark' : 'light');
+      applyMiniTriggerPos();
+      return;
+    }
+
+    const old = document.getElementById(MINI_TRIGGER_ID);
+    if (old && old.parentElement) {
+      try { old.parentElement.removeChild(old); } catch (_) {}
+    }
+
+    const mHost = document.createElement('div');
+    mHost.id = MINI_TRIGGER_ID;
+    mHost.setAttribute('data-theme', isDark ? 'dark' : 'light');
+    mHost.style.position = 'fixed';
+    mHost.style.inset = '0';
+    mHost.style.pointerEvents = 'none';
+    mHost.style.zIndex = '2147483640';
+
+    const mShadow = mHost.attachShadow({ mode: 'open' });
+    const mStyle = document.createElement('style');
+    mStyle.textContent = `
+      .mini-trigger {
+        pointer-events: auto;
+        position: fixed;
+        width: 34px;
+        height: 34px;
+        border-radius: 11px;
+        border: 1px solid rgba(15, 23, 42, 0.09);
+        background: rgba(255, 255, 255, 0.74);
+        backdrop-filter: blur(18px) saturate(1.3);
+        -webkit-backdrop-filter: blur(18px) saturate(1.3);
+        box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        color: #475569;
+        padding: 0;
+        user-select: none;
+        transition: transform 0.16s ease, background 0.16s ease, box-shadow 0.16s ease, color 0.16s ease;
+      }
+      .mini-trigger:hover {
+        background: rgba(255, 255, 255, 0.94);
+        color: #0f172a;
+        box-shadow: 0 8px 22px rgba(15, 23, 42, 0.12);
+        transform: translateY(-1px);
+      }
+      .mini-trigger:active {
+        transform: scale(0.96);
+      }
+      .mini-trigger:focus-visible {
+        outline: 2px solid #2563eb;
+        outline-offset: 2px;
+      }
+      :host([data-theme="dark"]) .mini-trigger {
+        background: rgba(18, 24, 38, 0.78);
+        border-color: rgba(255, 255, 255, 0.14);
+        color: #cbd5e1;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+      }
+      :host([data-theme="dark"]) .mini-trigger:hover {
+        background: rgba(28, 36, 54, 0.94);
+        color: #ffffff;
+      }
+      :host([data-theme="dark"]) .mini-trigger:focus-visible {
+        outline-color: #60a5fa;
+      }
+    `;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'ubMiniTriggerBtn';
+    btn.className = 'mini-trigger';
+    btn.title = '打开状态条（拖拽可调整位置）';
+    btn.setAttribute('aria-label', '重新打开上下文与额度状态条');
+    const makeSvg = (tag, attrs) => {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+      return el;
+    };
+    const svg = makeSvg('svg', {
+      width: '16',
+      height: '16',
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1.8',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    });
+    svg.appendChild(makeSvg('rect', { x: '3', y: '5', width: '18', height: '14', rx: '4' }));
+    svg.appendChild(makeSvg('path', { d: 'M7.5 12h4.5' }));
+    svg.appendChild(makeSvg('circle', { cx: '16', cy: '12', r: '1.5' }));
+    btn.appendChild(svg);
+
+    let dragState = null;
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const curRight = parseFloat(btn.style.right) || 18;
+      const curBottom = parseFloat(btn.style.bottom) || 18;
+      dragState = {
+        id: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startRight: curRight,
+        startBottom: curBottom,
+        moved: false,
+      };
+      try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+    btn.addEventListener('pointermove', (e) => {
+      if (!dragState || e.pointerId !== dragState.id) return;
+      const dx = e.clientX - dragState.startX;
+      const dy = e.clientY - dragState.startY;
+      if (!dragState.moved && Math.hypot(dx, dy) > 4) {
+        dragState.moved = true;
+      }
+      if (!dragState.moved) return;
+      const maxR = Math.max(8, window.innerWidth - 44);
+      const maxB = Math.max(8, window.innerHeight - 44);
+      const nr = Math.round(Math.min(maxR, Math.max(8, dragState.startRight - dx)));
+      const nb = Math.round(Math.min(maxB, Math.max(8, dragState.startBottom - dy)));
+      btn.style.right = nr + 'px';
+      btn.style.bottom = nb + 'px';
+    });
+    const finishDrag = (e) => {
+      if (!dragState || e.pointerId !== dragState.id) return;
+      const wasMoved = dragState.moved;
+      try { btn.releasePointerCapture(e.pointerId); } catch (_) {}
+      dragState = null;
+      if (wasMoved) {
+        const right = Math.round(parseFloat(btn.style.right) || 18);
+        const bottom = Math.round(parseFloat(btn.style.bottom) || 18);
+        state.fullConfig = { ...state.fullConfig, buttonPos: { right, bottom } };
+        saveConfigPatch({ buttonPos: { right, bottom } }, false);
+        btn.dataset.justDragged = '1';
+        setTimeout(() => { delete btn.dataset.justDragged; }, 80);
+      }
+    };
+    btn.addEventListener('pointerup', finishDrag);
+    btn.addEventListener('pointercancel', finishDrag);
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (btn.dataset.justDragged) return;
+      saveUsageSubPatch({ enabled: true });
+      refreshSnapshot(false);
+    });
+
+    mShadow.appendChild(mStyle);
+    mShadow.appendChild(btn);
+    (document.body || document.documentElement).appendChild(mHost);
+    state.miniHost = mHost;
+    state.miniBtn = btn;
+    applyMiniTriggerPos();
+  }
+
   function applyExternalConfig(nextFullCfg) {
     if (state.disposed || !nextFullCfg || typeof nextFullCfg !== 'object') return;
     const prevUb = state.ubConfig;
@@ -2270,9 +3095,11 @@
 
     if (!state.ubConfig.enabled) {
       unmountHost();
+      syncMiniTrigger();
       return;
     }
 
+    syncMiniTrigger();
     const mounted = ensureMounted();
     if (!prevUb.enabled && state.ubConfig.enabled && mounted) {
       refreshSnapshot(false);
@@ -2291,6 +3118,7 @@
 
   function start() {
     if (state.disposed) return;
+    syncMiniTrigger();
     if (state.ubConfig.enabled) {
       ensureMounted();
       state.lastUrl = String(window.location.href || '');
@@ -2303,6 +3131,7 @@
     if (typeof MutationObserver === 'function') {
       if (document.body) {
         state.observer = new MutationObserver(() => {
+          syncMiniTrigger();
           if (!state.ubConfig.enabled) return;
           const hasMsgs = !isBlankNewChat();
           if (!isHostMounted() || String(window.location.href || '') !== state.lastUrl || hasMsgs !== state.lastHasMessages) {
@@ -2313,9 +3142,14 @@
       }
       if (document.documentElement) {
         state.rootAttrObserver = new MutationObserver(() => {
-          if (!state.disposed && state.ubConfig.enabled && state.host) {
-            state.host.setAttribute('data-theme', detectDarkTheme() ? 'dark' : 'light');
+          if (state.disposed) return;
+          const isDark = detectDarkTheme();
+          if (state.ubConfig.enabled && state.host) {
+            state.host.setAttribute('data-theme', isDark ? 'dark' : 'light');
             state.host.setAttribute('data-wp-active', detectWallpaperActive() ? '1' : '0');
+          }
+          if (state.miniHost) {
+            state.miniHost.setAttribute('data-theme', isDark ? 'dark' : 'light');
           }
         });
         state.rootAttrObserver.observe(document.documentElement, {
@@ -2326,11 +3160,14 @@
     }
 
     window.addEventListener('resize', scheduleEnsureMount, { passive: true });
+    window.addEventListener('resize', applyMiniTriggerPos, { passive: true });
     document.addEventListener('click', onDocClick, true);
     window.addEventListener('keydown', onKeyDown, true);
 
     state.pollTimer = setInterval(() => {
-      if (document.hidden || state.disposed || !state.ubConfig.enabled) return;
+      if (document.hidden || state.disposed) return;
+      syncMiniTrigger();
+      if (!state.ubConfig.enabled) return;
       ensureMounted();
       refreshSnapshot(false);
     }, 4000);
@@ -2352,12 +3189,14 @@
       state.rootAttrObserver = null;
     }
     window.removeEventListener('resize', scheduleEnsureMount);
+    window.removeEventListener('resize', applyMiniTriggerPos);
     document.removeEventListener('click', onDocClick, true);
     window.removeEventListener('keydown', onKeyDown, true);
     if (window.__AGY_USAGE_BAR_APPLY__ === applyExternalConfig) {
       delete window.__AGY_USAGE_BAR_APPLY__;
     }
     unmountHost();
+    removeMiniTrigger();
     const fadeStyle = document.getElementById(SCROLLER_FADE_STYLE_ID);
     if (fadeStyle && fadeStyle.parentElement) {
       try { fadeStyle.parentElement.removeChild(fadeStyle); } catch (_) {}
@@ -2368,6 +3207,7 @@
   }
 
   window.__AGY_USAGE_BAR_VER__ = USAGE_BAR_VER;
+  window.__AGY_USAGE_BAR_SESSION__ = initSession;
   window.__AGY_USAGE_BAR_APPLY__ = applyExternalConfig;
   window.__AGY_USAGE_BAR_INST__ = {
     destroy,
