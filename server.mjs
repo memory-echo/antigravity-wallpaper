@@ -38,8 +38,8 @@ if (typeof globalThis.WebSocket !== 'function') {
 }
 
 const API_TOKEN = crypto.randomBytes(24).toString('hex');
-const INJECT_VERSION = 26;
-const USAGE_BAR_INJECT_VERSION = 18;
+const INJECT_VERSION = 28;
+const USAGE_BAR_INJECT_VERSION = 20;
 const CLIENT_SESSION = crypto.randomUUID();
 
 const __filename = fileURLToPath(import.meta.url);
@@ -47,9 +47,9 @@ const __dirname = path.dirname(__filename);
 const APP_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
-    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.4.0';
+    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.4.1';
   } catch {
-    return '1.4.0';
+    return '1.4.1';
   }
 })();
 const updateChecker = createUpdateChecker({ currentVersion: APP_VERSION });
@@ -1451,6 +1451,16 @@ const server = http.createServer(async (req, res) => {
       const body = await readRequestBody(req);
       const snapshot = await usageBarService.startInteractiveLogin(body || {});
       return sendJson(res, 200, { ok: true, snapshot });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/usage/submit-code') {
+      if (!isAuthorizedRequest(req, reqUrl, API_TOKEN, false)) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
+      const body = await readRequestBody(req);
+      const result = await usageBarService.submitAuthCode(body || {});
+      const { submitted, ...snapshot } = result;
+      return sendJson(res, 200, { ok: true, submitted: Boolean(submitted), snapshot });
     }
 
     if (req.method === 'POST' && pathname === '/api/usage/cancel-login') {

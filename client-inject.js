@@ -2,8 +2,8 @@
   const boot = window.__AGY_WP_BOOTSTRAP__ || {};
   const SERVER_URL = boot.serverUrl || 'http://127.0.0.1:17823';
   const API_TOKEN = boot.apiToken || '';
-  const APP_VERSION = boot.version || '1.4.0';
-  const INJECT_VERSION = 26;
+  const APP_VERSION = boot.version || '1.4.1';
+  const INJECT_VERSION = 28;
 
   function apiHeaders(extra = {}) {
     return API_TOKEN ? { 'X-Agy-Token': API_TOKEN, ...extra } : { ...extra };
@@ -3655,8 +3655,9 @@
 
   async function loadUsageStatus(forceQuota = false) {
     if (state.usageStatus.loading && !forceQuota) return;
+    const hadCodeInput = Boolean(shadow && shadow.getElementById('ubPanelAuthCodeInput'));
     state.usageStatus = { ...state.usageStatus, loading: true };
-    if (state.activeTab === 'usage') renderUsageTab();
+    if (state.activeTab === 'usage' && !hadCodeInput) renderUsageTab();
     try {
       const res = await fetch(`${SERVER_URL}/api/usage/snapshot`, {
         method: 'POST',
@@ -3666,27 +3667,28 @@
       if (res.ok) {
         const data = await res.json();
         if (!disposed && data && data.snapshot) {
+          const nextAuth = data.snapshot?.quota?.authStatus || 'ok';
           state.usageStatus = { ...state.usageStatus, loaded: true, loading: false, snapshot: data.snapshot };
           syncUsageTabFastPoll(data.snapshot);
-          if (state.activeTab === 'usage') renderUsageTab();
+          if (state.activeTab === 'usage' && !(hadCodeInput && nextAuth === 'waiting')) renderUsageTab();
           return;
         }
       }
     } catch {}
     if (!disposed) {
       state.usageStatus = { ...state.usageStatus, loaded: true, loading: false };
-      if (state.activeTab === 'usage') renderUsageTab();
+      if (state.activeTab === 'usage' && !hadCodeInput) renderUsageTab();
     }
   }
 
-  async function invokeUsagePanelAction(endpoint) {
+  async function invokeUsagePanelAction(endpoint, payload = {}) {
     state.usageStatus = { ...state.usageStatus, loading: true };
     renderUsageTab();
     try {
       const res = await fetch(`${SERVER_URL}${endpoint}`, {
         method: 'POST',
         headers: apiHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({}),
+        body: JSON.stringify(payload || {}),
       });
       if (res.ok) {
         const data = await res.json();
@@ -3694,7 +3696,7 @@
           state.usageStatus = { ...state.usageStatus, loaded: true, loading: false, snapshot: data.snapshot };
           syncUsageTabFastPoll(data.snapshot);
           renderUsageTab();
-          return;
+          return data;
         }
       }
     } catch {}
@@ -3702,6 +3704,7 @@
       state.usageStatus = { ...state.usageStatus, loading: false };
       renderUsageTab();
     }
+    return null;
   }
 
   function renderUsageTab() {
@@ -3854,12 +3857,25 @@
       `;
     } else if (depStatus === 'installed') {
       if (authStatus === 'waiting') {
-        pillHtml = '<span class="ub-status-pill info">等待浏览器授权</span>';
-        descHtml = `已安装 <code>agy ${escapeHtml(depVer)}</code>。请在弹出的浏览器页面完成 Google 登录授权。`;
-        actionsHtml = `<div class="btn-row"><button class="icon-btn" id="ubCancelAuthBtn" type="button">取消等待</button></div>`;
+        pillHtml = '<span class="ub-status-pill info">等待授权 / 填码</span>';
+        descHtml = `已安装 <code>agy ${escapeHtml(depVer)}</code>。请在弹出的浏览器完成 Google 授权；若页面显示<strong>授权码（剪切码）</strong>，直接粘贴到下方提交即可：`;
+        actionsHtml = `
+          <div class="btn-row" style="align-items:center;">
+            <input id="ubPanelAuthCodeInput" type="text" autocomplete="off" spellcheck="false" placeholder="粘贴浏览器提供的授权码…" style="flex:1;min-width:0;height:28px;padding:0 9px;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(255,255,255,0.22);color:inherit;font-size:11.5px;outline:none;" />
+            <button class="primary-btn" id="ubPanelSubmitCodeBtn" type="button">提交授权码</button>
+            <button class="icon-btn" id="ubCancelAuthBtn" type="button">取消</button>
+          </div>
+        `;
+      } else if (authStatus === 'syncing') {
+        pillHtml = '<span class="ub-status-pill info">正在同步额度…</span>';
+        descHtml = `已收到授权信息，正在验证并同步 Gemini / Claude 官方限额…`;
+        actionsHtml = '';
       } else if (authStatus === 'required') {
         pillHtml = '<span class="ub-status-pill warn">需登录授权</span>';
-        descHtml = `已检测到 <code>agy ${escapeHtml(depVer)}</code>，但尚未登录或授权已过期。点击下方在浏览器完成一次授权即可同步 Gemini / Claude 额度。`;
+        const reasonTip = quota?.authReason === 'invalid_code'
+          ? '（上次授权码无效或已超 60s，重新点击会秒出新码）'
+          : (quota?.authReason === 'timeout' ? '（60s 窗口已到期，若浏览器刚已登录 Google，重新点击即可秒出新码）' : '');
+        descHtml = `已检测到 <code>agy ${escapeHtml(depVer)}</code>，但尚未登录或授权已过期${reasonTip}。点击下方在浏览器完成一次授权（若页面给出授权码可直接在下方粘贴提交）。`;
         actionsHtml = `
           <div class="btn-row">
             <button class="primary-btn" id="ubLoginAgyBtn" type="button">一键拉起浏览器授权</button>
@@ -3977,6 +3993,23 @@
     });
     shadow.getElementById('ubCancelAuthBtn')?.addEventListener('click', () => {
       invokeUsagePanelAction('/api/usage/cancel-login');
+    });
+    const panelCodeInp = shadow.getElementById('ubPanelAuthCodeInput');
+    const submitPanelCode = () => {
+      const code = String(panelCodeInp?.value || '').trim();
+      if (!code) {
+        panelCodeInp?.focus();
+        return;
+      }
+      if (panelCodeInp) panelCodeInp.value = '';
+      invokeUsagePanelAction('/api/usage/submit-code', { code });
+    };
+    shadow.getElementById('ubPanelSubmitCodeBtn')?.addEventListener('click', submitPanelCode);
+    panelCodeInp?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitPanelCode();
+      }
     });
     shadow.getElementById('ubSwitchUsageOnlyBtn')?.addEventListener('click', () => {
       savePatch({ appMode: 'usage-only' }, true);

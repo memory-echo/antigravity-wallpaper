@@ -75,6 +75,21 @@ test('sanitizeUsageBarConfig, parseQuotaTsv and model helpers handle edge cases 
   assert.equal(splitParsed.gpt.fiveH.remainingPct, 90);
   assert.equal(splitParsed.claude_gpt, null);
 
+  const ttyTable = [
+    'Quota:',
+    'Gemini Models          Weekly Limit Remaining     91%   2027-01-03 16:23 CST',
+    'Gemini Models          Five Hour Limit Remaining  68%   2026-12-29 01:36 CST',
+    'Claude and GPT models  Weekly Limit Remaining     100%  1970-01-01 08:00 CST',
+    'Claude and GPT models  Five Hour Limit Remaining  100%  1970-01-01 08:00 CST',
+  ].join('\r\n');
+  const ttyParsed = parseQuotaTsv(ttyTable);
+  assert.ok(ttyParsed);
+  assert.equal(ttyParsed.gemini.weekly.remainingPct, 91);
+  assert.equal(ttyParsed.gemini.fiveH.remainingPct, 68);
+  assert.equal(ttyParsed.gemini.fiveH.resetMs, new Date(2026, 11, 29, 1, 36, 0).getTime());
+  assert.equal(ttyParsed.claude_gpt.weekly.remainingPct, 100);
+  assert.equal(ttyParsed.claude_gpt.weekly.resetMs, null);
+
   assert.equal(formatModelShort('gemini-4-carbon-high'), 'Gemini 4 Carbon');
   assert.equal(formatModelShort('claude-sonnet-4-5'), 'Claude Sonnet');
   assert.equal(detectModelFamily('claude-sonnet-4'), 'claude');
@@ -560,6 +575,170 @@ test('standalone usage-only status bar works without wallpaper panel and provide
       '</script>',
       '<script src="usage-bar-inject.js"></script>',
       '<script>window.addEventListener("load", (' + exerciseStandaloneUsageBar.toString() + '));</script>',
+    ].join('\n'),
+    'utf8'
+  );
+
+  const { stdout } = await promisify(execFile)(
+    chromium,
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--disable-extensions',
+      '--disable-background-networking',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--user-data-dir=' + path.join(root, 'profile'),
+      '--window-size=1100,820',
+      '--virtual-time-budget=5000',
+      '--dump-dom',
+      pathToFileURL(page).href,
+    ],
+    { windowsHide: true, timeout: 30000, maxBuffer: 2 * 1024 * 1024 }
+  );
+  const result = /<output id="result">([\s\S]*?)<\/output>/.exec(stdout)?.[1];
+  assert.equal(result, 'passed');
+});
+
+test('interactive login supports pasting authorization code via submitAuthCode and recovers on invalid code', async (t) => {
+  const baseTmp = await mkdtemp(path.join(os.tmpdir(), 'agy-auth-code-'));
+  t.after(() => rm(baseTmp, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }));
+
+  let submittedCodes = [];
+  let rejectInvalid = false;
+
+  const svc = createUsageStatusBarService({
+    installRoot: baseTmp,
+    brainRoot: path.join(baseTmp, 'brain'),
+    getUsageBarConfig: () => ({ ...DEFAULT_USAGE_BAR_CONFIG }),
+    resolveBinaryOverride: () => ({ found: true, exePath: 'C:\\fake\\agy.exe', version: '1.5.19', mtimeMs: 1 }),
+    execUsageOverride: (_exe, opts) =>
+      new Promise((resolve, reject) => {
+        if (!opts.interactive) {
+          const e = new Error('not logged in');
+          e.code = 'AUTH_REQUIRED';
+          return reject(e);
+        }
+        opts.onOAuthStarted?.();
+        opts.onCodePrompt?.();
+        const submitFn = (rawCode) => {
+          const clean = String(rawCode || '').trim();
+          if (!clean) return false;
+          submittedCodes.push(clean);
+          opts.onAuthCompleted?.();
+          setTimeout(() => {
+            if (rejectInvalid) {
+              const e = new Error('invalid code');
+              e.code = 'AUTH_CODE_INVALID';
+              reject(e);
+            } else {
+              resolve('Gemini Models\tFive Hour Limit Remaining\t84%\t2026-12-28T16:00:00Z\nGemini Models\tWeekly Limit Remaining\t95%\t2027-01-03T16:00:00Z\n');
+            }
+          }, 40);
+          return true;
+        };
+        opts.onSubmitCodeRegister?.(submitFn, submitFn);
+      }),
+  });
+  t.after(() => svc.dispose());
+
+  // 1. Start interactive login -> waiting & canSubmitCode=true
+  const waitingSnap = await svc.startInteractiveLogin({});
+  assert.equal(waitingSnap.quota.authStatus, 'waiting');
+  assert.equal(waitingSnap.quota.canSubmitCode, true);
+
+  // 2. Submit valid authorization code -> syncing -> ok with real quota
+  const subRes = await svc.submitAuthCode({ code: '  4/0A-fake-auth-code  \r\n' });
+  assert.equal(subRes.submitted, true);
+  assert.deepEqual(submittedCodes, ['4/0A-fake-auth-code']);
+  assert.equal(subRes.quota.authStatus, 'ok');
+  assert.equal(subRes.quota.groups.gemini.fiveH.remainingPct, 84);
+
+  // 3. Invalid code transitions gracefully to required / invalid_code
+  rejectInvalid = true;
+  await svc.startInteractiveLogin({});
+  const badRes = await svc.submitAuthCode({ code: 'expired-code' });
+  assert.equal(badRes.submitted, true);
+  assert.equal(badRes.quota.authStatus, 'required');
+  assert.equal(badRes.quota.authReason, 'invalid_code');
+});
+
+async function exerciseAuthCodePopover() {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const check = (ok, msg) => {
+    if (!ok) throw new Error(msg);
+  };
+  try {
+    await wait(400);
+    const host = document.getElementById('agy-usage-status-bar');
+    check(Boolean(host && host.shadowRoot), 'host mounted');
+    const sh = host.shadowRoot;
+    const loginPill = sh.querySelector('.pill-action');
+    check(Boolean(loginPill && loginPill.textContent.includes('更新登录状态')), 'login pill shown when auth required');
+    loginPill.click();
+    await wait(140);
+
+    const inp = sh.getElementById('ubAuthCodeInput');
+    check(Boolean(inp), 'auth code input shown in pinned popover');
+    check(sh.querySelector('.popover').classList.contains('is-visible'), 'popover auto-pinned for pasting auth code');
+
+    // Type partial code and trigger background snapshot refresh: input value must survive
+    inp.value = '4/0A-test-paste-code';
+    window.__AGY_USAGE_BAR_INST__.onReconnect();
+    await wait(140);
+    check(sh.getElementById('ubAuthCodeInput') === inp && inp.value === '4/0A-test-paste-code', 'polling preserves auth code input DOM and value');
+
+    // Press Enter to submit code
+    inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await wait(180);
+    check(window.fixtureSubmittedCode === '4/0A-test-paste-code', 'submitted code sent to /api/usage/submit-code');
+    check(sh.textContent.includes('77%'), 'quota rendered after auth code accepted');
+
+    document.getElementById('result').textContent = 'passed';
+  } catch (err) {
+    document.getElementById('result').textContent = String(err.stack || err);
+  }
+}
+
+test('status bar popover lets user paste and submit agy authorization code without polling clobbering input', { skip: !chromium }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'agy-ub-code-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }));
+  await copyFile(new URL('../usage-bar-inject.js', import.meta.url), path.join(root, 'usage-bar-inject.js'));
+
+  const page = path.join(root, 'auth-code.html');
+  await writeFile(
+    page,
+    [
+      '<!doctype html><meta charset="utf-8"><title>Auth Code Flow</title>',
+      '<body style="margin:0;padding:24px;background:#ffffff;color:#111827">',
+      '<div id="root" style="width:860px;height:680px;display:flex;flex-direction:column;justify-content:flex-end;color:#111827">',
+      '  <div class="overflow-y-auto" style="flex:1;overflow:auto"><div data-testid="user-message-content">Hi</div></div>',
+      '  <div class="composer-shell"><div class="surface-composer" style="border:1px solid #d1d5db;border-radius:16px;padding:12px;width:680px;min-height:60px"><div data-lexical-editor="true" contenteditable="true"></div></div></div>',
+      '</div>',
+      '<output id="result">pending</output>',
+      '<script>',
+      'window.fixtureAuthStatus = "required";',
+      'window.fixtureSubmittedCode = "";',
+      'window.__AGY_WP_BOOTSTRAP__ = { serverUrl: "http://127.0.0.1:17823", session: "code-sess", apiToken: "tok", version: "1.4.0", config: { appMode: "usage-only", usageBar: { enabled: true, showContext: true, showGemini: true, showFiveHour: true, showWeekly: true, showModelName: true } } };',
+      'function makeSnap() {',
+      '  return {',
+      '    generatedAt: Date.now(),',
+      '    context: { model: "gemini-4-neon-high", modelLabel: "Gemini 4 Neon", modelFamily: "gemini", isNewChat: false, contextTokens: 40000, defaultContextLimit: 512000, contextLimit: 512000, recommendedLimit: 300000, overRecommended: false, usedPct: 7.8, remainingPct: 92.2, cacheHitRate: 85, lastCacheHitRate: 85, convCacheHitRate: 85, turnCount: 2, outputTokens: 200 },',
+      '    quota: window.fixtureAuthStatus === "ok"',
+      '      ? { depStatus: "installed", depVersion: "1.5.19", fetchedAt: Date.now(), loading: false, authStatus: "ok", authReason: "", canSubmitCode: false, groups: { gemini: { key: "gemini", name: "Gemini", fiveH: { remainingPct: 77, resetMs: Date.now() + 7200000 }, weekly: { remainingPct: 93, resetMs: Date.now() + 172800000 } } } }',
+      '      : { depStatus: "installed", depVersion: "1.5.19", fetchedAt: 0, loading: false, authStatus: window.fixtureAuthStatus, authReason: "", canSubmitCode: window.fixtureAuthStatus === "waiting", groups: null }',
+      '  };',
+      '}',
+      'window.fetch = async (url, init = {}) => {',
+      '  const ep = new URL(url).pathname;',
+      '  if (ep.endsWith("/api/usage/login")) { window.fixtureAuthStatus = "waiting"; return new Response(JSON.stringify({ ok: true, snapshot: makeSnap() })); }',
+      '  if (ep.endsWith("/api/usage/submit-code")) { const b = JSON.parse(init.body || "{}"); window.fixtureSubmittedCode = b.code || ""; window.fixtureAuthStatus = "ok"; return new Response(JSON.stringify({ ok: true, submitted: true, snapshot: makeSnap() })); }',
+      '  if (ep.endsWith("/api/usage/snapshot")) return new Response(JSON.stringify({ ok: true, snapshot: makeSnap() }));',
+      '  return new Response(JSON.stringify({ ok: true }));',
+      '};',
+      '</script>',
+      '<script src="usage-bar-inject.js"></script>',
+      '<script>window.addEventListener("load", (' + exerciseAuthCodePopover.toString() + '));</script>',
     ].join('\n'),
     'utf8'
   );

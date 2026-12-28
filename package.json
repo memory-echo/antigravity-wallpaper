@@ -1,6 +1,6 @@
 {
   "name": "antigravity-wallpaper",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "type": "module",
   "description": "Non-invasive live context & quota status bar (standalone minimalist mode supported), dynamic wallpaper, Wallpaper Engine Scene & Time-of-Day converter, adaptive frosted-glass UI, and optional DIY splash for Antigravity (Windows).",
   "author": "memory-echo",

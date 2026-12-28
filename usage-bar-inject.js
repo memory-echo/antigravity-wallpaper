@@ -3,7 +3,7 @@
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   if (window !== window.top) return;
 
-  const USAGE_BAR_VER = 18;
+  const USAGE_BAR_VER = 20;
   const initBoot = (window.__AGY_WP_BOOTSTRAP__ && typeof window.__AGY_WP_BOOTSTRAP__ === 'object')
     ? window.__AGY_WP_BOOTSTRAP__
     : {};
@@ -122,6 +122,8 @@
     pinned: false,
     settingsOpen: false,
     configError: '',
+    authCodeSubmitting: false,
+    authCodeError: '',
     modeSwitching: false,
     copiedCmd: false,
     hoverOpenTimer: null,
@@ -1329,6 +1331,37 @@
         outline: 2px solid var(--ub-focus);
         outline-offset: 2px;
       }
+      .pop-code-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 7px;
+      }
+      .pop-code-input {
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 26px;
+        padding: 0 8px;
+        border-radius: 7px;
+        border: 1px solid var(--ub-btn-border);
+        background: var(--ub-btn-bg);
+        color: var(--ub-text);
+        font-size: 11.2px;
+        outline: none;
+        transition: border-color 0.14s ease, background 0.14s ease;
+      }
+      .pop-code-input::placeholder {
+        color: var(--ub-text-muted);
+      }
+      .pop-code-input:focus {
+        border-color: var(--ub-focus);
+        background: var(--ub-btn-hover);
+      }
+      .pop-code-err {
+        margin-top: 5px;
+        font-size: 10.6px;
+        color: var(--ub-danger);
+      }
     `;
 
     const wrap = document.createElement('div');
@@ -2126,18 +2159,88 @@
       } else if (authStatus === 'waiting') {
         const note = document.createElement('div');
         note.className = 'pop-note is-waiting';
-        note.textContent = '请在弹出的浏览器页面完成 Google 账号授权；关闭页面将自动恢复提醒状态。';
+        const msg = document.createElement('div');
+        msg.id = 'ubAuthWaitMsg';
+        const expAt = Number(snap && snap.quota && snap.quota.oauthExpiresAt) || 0;
+        const remSec = expAt > 0 ? Math.max(0, Math.ceil((expAt - Date.now()) / 1000)) : 0;
+        msg.textContent = remSec > 0
+          ? `请在浏览器完成授权并粘贴剪切码（当前会话剩余 ${remSec}s，回车提交）：`
+          : '请在浏览器完成 Google 授权；若页面显示授权码（剪切码），请粘贴到下方并回车提交：';
+        note.appendChild(msg);
+
+        const row = document.createElement('div');
+        row.className = 'pop-code-row';
+
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.id = 'ubAuthCodeInput';
+        inp.className = 'pop-code-input';
+        inp.autocomplete = 'off';
+        inp.spellcheck = false;
+        inp.placeholder = '粘贴浏览器给的授权码…';
+        inp.disabled = Boolean(state.authCodeSubmitting);
+
+        const subBtn = document.createElement('button');
+        subBtn.type = 'button';
+        subBtn.id = 'ubSubmitCodeBtn';
+        subBtn.className = 'pop-btn is-primary';
+        subBtn.disabled = Boolean(state.authCodeSubmitting);
+        subBtn.textContent = state.authCodeSubmitting ? '提交中…' : '提交';
+
+        const doSubmit = (e) => {
+          if (e) e.stopPropagation();
+          const val = String(inp.value || '').trim();
+          if (!val) {
+            state.authCodeError = '请先粘贴浏览器页面提供的授权码';
+            let errEl = note.querySelector('.pop-code-err');
+            if (!errEl) {
+              errEl = document.createElement('div');
+              errEl.className = 'pop-code-err';
+              note.appendChild(errEl);
+            }
+            errEl.textContent = state.authCodeError;
+            inp.focus();
+            return;
+          }
+          inp.value = '';
+          submitInteractiveAuthCode(val);
+        };
+
+        inp.addEventListener('click', (e) => e.stopPropagation());
+        inp.addEventListener('keydown', (e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            doSubmit(e);
+          }
+        });
+        subBtn.addEventListener('click', doSubmit);
+
+        row.appendChild(inp);
+        row.appendChild(subBtn);
+        note.appendChild(row);
+
+        if (state.authCodeError) {
+          const errEl = document.createElement('div');
+          errEl.className = 'pop-code-err';
+          errEl.textContent = state.authCodeError;
+          note.appendChild(errEl);
+        }
         qCard.appendChild(note);
       } else if (authStatus === 'syncing') {
         const note = document.createElement('div');
         note.className = 'pop-note is-syncing';
-        note.textContent = '登录授权成功，正在同步官方账号限额…';
+        note.textContent = '已收到授权信息，正在校验并同步官方账号限额…';
         qCard.appendChild(note);
       } else if (authStatus === 'required') {
         const note = document.createElement('div');
         note.className = 'pop-note';
-        if (authReason === 'closed') {
-          note.textContent = '登录页面已关闭，尚未完成授权；点击下方「更新登录状态」可重新拉起。';
+        if (authReason === 'invalid_code') {
+          note.textContent = '授权码无效或已超过 60 秒窗口，请点下方「更新登录」重新获取（浏览器已登录 Google 时点允许会秒出新码）。';
+        } else if (authReason === 'timeout') {
+          note.textContent = '本次 60 秒授权窗口已到期（若刚才已在浏览器登录过 Google，点下方「更新登录」将秒出新剪切码，复制粘贴即可）。';
+        } else if (authReason === 'closed') {
+          note.textContent = '登录页面已关闭，尚未完成授权；点击下方「更新登录」可重新拉起。';
         } else if (authReason === 'cancelled') {
           note.textContent = '已取消等待登录；需要同步官方限额时点击下方按钮即可。';
         } else {
@@ -2443,11 +2546,18 @@
         });
       } else if (authStatus === 'waiting') {
         authBtn.className = 'pill-action is-waiting';
-        aLbl.textContent = '等待登录…';
-        authBtn.title = '请在弹出的浏览器完成授权；点击可取消等待';
+        aLbl.textContent = '等待登录 / 填授权码';
+        authBtn.title = '点击展开浮窗粘贴浏览器提供的授权码（若浏览器自动完成回调则无需输入）';
         authBtn.addEventListener('click', (e) => {
           e.stopPropagation();
-          cancelInteractiveLogin();
+          state.settingsOpen = false;
+          state.pinned = true;
+          syncPopoverVisibility();
+          if (!state.refs.popover.querySelector('#ubAuthCodeInput')) {
+            renderPopoverContent(state.snapshot);
+          }
+          const inp = state.refs.popover.querySelector('#ubAuthCodeInput');
+          if (inp) setTimeout(() => inp.focus(), 30);
         });
       } else if (authStatus === 'syncing') {
         authBtn.className = 'pill-action is-syncing';
@@ -2499,7 +2609,23 @@
     if (state.settingsOpen && hasWallpaperPanel()) {
       state.settingsOpen = false;
     }
-    if (!skipPopover && !state.settingsOpen) {
+    const preserveCodeInput = Boolean(
+      state.refs.popover.querySelector('#ubAuthCodeInput') &&
+      depStatus === 'installed' &&
+      authStatus === 'waiting' &&
+      !state.authCodeSubmitting
+    );
+    if (preserveCodeInput) {
+      const waitMsg = state.refs.popover.querySelector('#ubAuthWaitMsg');
+      const expAt = Number(snap && snap.quota && snap.quota.oauthExpiresAt) || 0;
+      if (waitMsg && expAt > 0) {
+        const remSec = Math.max(0, Math.ceil((expAt - Date.now()) / 1000));
+        waitMsg.textContent = remSec > 0
+          ? `请在浏览器完成授权并粘贴剪切码（当前会话剩余 ${remSec}s，回车提交）：`
+          : '本次 60s 窗口即将到期，若提交失败请重新点一次「更新登录」（秒出新码）：';
+      }
+    }
+    if (!skipPopover && !state.settingsOpen && !preserveCodeInput) {
       renderPopoverContent(snap);
     }
   }
@@ -2532,6 +2658,10 @@
 
   async function startInteractiveLogin() {
     if (state.disposed || !state.ubConfig.enabled) return;
+    state.authCodeError = '';
+    state.settingsOpen = false;
+    state.pinned = true;
+    syncPopoverVisibility();
     try {
       const res = await callUsageApi('/api/usage/login', {
         conversationId: extractConversationIdFromLocation(),
@@ -2540,11 +2670,36 @@
       if (res && res.snapshot) state.snapshot = res.snapshot;
     } finally {
       renderSnapshot();
+      const inp = state.refs && state.refs.popover ? state.refs.popover.querySelector('#ubAuthCodeInput') : null;
+      if (inp) setTimeout(() => inp.focus(), 40);
+    }
+  }
+
+  async function submitInteractiveAuthCode(code) {
+    if (state.disposed || state.authCodeSubmitting) return;
+    state.authCodeSubmitting = true;
+    state.authCodeError = '';
+    try {
+      const res = await callUsageApi('/api/usage/submit-code', {
+        code,
+        conversationId: extractConversationIdFromLocation(),
+        isNewChat: isBlankNewChat(),
+      });
+      if (res && res.snapshot) {
+        state.snapshot = res.snapshot;
+      }
+      if (!res || !res.submitted) {
+        state.authCodeError = '授权会话已超时或结束，请重新点击「更新登录」获取新授权码';
+      }
+    } finally {
+      state.authCodeSubmitting = false;
+      renderSnapshot();
     }
   }
 
   async function cancelInteractiveLogin() {
     if (state.disposed) return;
+    state.authCodeError = '';
     try {
       const res = await callUsageApi('/api/usage/cancel-login', {
         conversationId: extractConversationIdFromLocation(),
