@@ -38,7 +38,7 @@ if (typeof globalThis.WebSocket !== 'function') {
 }
 
 const API_TOKEN = crypto.randomBytes(24).toString('hex');
-const INJECT_VERSION = 28;
+const INJECT_VERSION = 33;
 const USAGE_BAR_INJECT_VERSION = 20;
 const CLIENT_SESSION = crypto.randomUUID();
 
@@ -168,8 +168,10 @@ const DEFAULT_CONFIG = {
   inputOpacity: 0.56,
   contentOpacity: 0.86,
   blurPx: 14,
+  bgBlurPx: 0,
   brightness: 1.04,
   saturation: 1.05,
+  smartReadability: true,
   splashEnabled: false,
   splashMuted: true,
   splashVolume: 0.6,
@@ -201,8 +203,10 @@ const ALLOWED_CONFIG_KEYS = new Set([
   'inputOpacity',
   'contentOpacity',
   'blurPx',
+  'bgBlurPx',
   'brightness',
   'saturation',
+  'smartReadability',
   'splashEnabled',
   'splashMuted',
   'splashVolume',
@@ -294,8 +298,10 @@ function sanitizeConfig(cfg) {
   out.inputOpacity = clamp(out.inputOpacity, 0.15, 0.98, DEFAULT_CONFIG.inputOpacity);
   out.contentOpacity = clamp(out.contentOpacity, 0.4, 0.98, DEFAULT_CONFIG.contentOpacity);
   out.blurPx = clamp(out.blurPx, 0, 32, DEFAULT_CONFIG.blurPx);
+  out.bgBlurPx = clamp(out.bgBlurPx, 0, 14, DEFAULT_CONFIG.bgBlurPx);
   out.brightness = clamp(out.brightness, 0.5, 1.5, DEFAULT_CONFIG.brightness);
   out.saturation = clamp(out.saturation, 0.4, 1.6, DEFAULT_CONFIG.saturation);
+  out.smartReadability = out.smartReadability === undefined ? DEFAULT_CONFIG.smartReadability : Boolean(out.smartReadability);
   out.splashEnabled = Boolean(out.splashEnabled);
   out.splashMuted = Boolean(out.splashMuted);
   out.splashVolume = clamp(out.splashVolume, 0, 1, DEFAULT_CONFIG.splashVolume);

@@ -45,6 +45,106 @@ async function exercisePanel() {
     check(button('hideAdultSwitch').getAttribute('role') === 'switch', 'hideAdult switch role');
     check(shadow.querySelector('.card-select')?.tagName === 'BUTTON', 'keyboard-compatible card');
     check(button('pauseBtn').disabled, 'image pause unavailable');
+    check(!shadow.querySelector('.tab[data-tab="custom"]'), 'redundant custom tab removed');
+
+    window.fixtureItems = [
+      { id: 'photo', title: 'Lake', kind: 'image', source: 'custom', ext: '.png', mediaUrl: '/photo.svg' },
+      { id: 'custom:rec1', title: 'Sunset Cat（场景已录）', kind: 'video', source: 'custom', workshopId: '101', ext: '.mp4', mediaUrl: '/photo.svg' },
+      { id: 'we:101', workshopId: '101', title: 'Sunset Cat', kind: 'scene', source: 'workshop', recordedId: 'custom:rec1' },
+      { id: 'we:102', workshopId: '102', title: 'Cyber Rain', kind: 'scene', source: 'workshop', recordedId: null },
+      { id: 'we:201', workshopId: '201', title: 'Ocean Waves', kind: 'video', source: 'workshop', ext: '.mp4', mediaUrl: '/photo.svg' },
+    ];
+    button('refreshBtn').click();
+    await wait(80);
+    check(
+      shadow.querySelector('.card[data-id="photo"]') &&
+      shadow.querySelector('.card[data-id="custom:rec1"]') &&
+      !shadow.querySelector('.card[data-id="we:101"]') &&
+      shadow.querySelector('.card[data-id="we:102"]') &&
+      shadow.querySelector('.card[data-id="we:201"]'),
+      'all tab unifies custom, videos, and scenes without duplicating recorded scenes'
+    );
+    check(shadow.querySelector('.card[data-id="we:102"] .card-badge')?.textContent === '需录制', 'unrecorded scene shows record badge in all tab');
+    check(button('metaLine').textContent === '全部 4 · 视频 1 · 场景 2', 'metaLine shows deduplicated counts matching tabs');
+    shadow.querySelector('.card[data-id="we:102"] .card-select').click();
+    await wait(40);
+    check(shadow.querySelector('.scene-action')?.textContent.includes('该场景壁纸需转换录制后使用') && shadow.querySelector('.scene-action')?.textContent.includes('Cyber Rain'), 'clicking unrecorded scene in all tab opens inline record prompt');
+    shadow.getElementById('cancelPickSceneBtn').click();
+    await wait(40);
+    check(!shadow.querySelector('.scene-action'), 'canceling inline scene prompt hides action box');
+
+    shadow.querySelector('.tab[data-tab="video"]').click();
+    await wait(40);
+    check(
+      shadow.querySelector('.card[data-id="we:201"]') &&
+      !shadow.querySelector('.card[data-id="we:102"]') &&
+      !shadow.querySelector('.card[data-id="custom:rec1"]'),
+      'video tab lists video wallpapers without scenes'
+    );
+
+    shadow.querySelector('.tab[data-tab="scene"]').click();
+    await wait(40);
+    check(
+      shadow.querySelector('.card[data-id="we:101"]') &&
+      shadow.querySelector('.card[data-id="we:102"]') &&
+      !shadow.querySelector('.card[data-id="we:201"]'),
+      'scene tab lists both recorded and unrecorded scenes'
+    );
+    const panelHeightAll = shadow.getElementById('panel').offsetHeight;
+    shadow.querySelector('.tab[data-tab="hidden"]').click();
+    await wait(40);
+    const panelHeightHidden = shadow.getElementById('panel').offsetHeight;
+    check(panelHeightAll > 0 && Math.abs(panelHeightAll - panelHeightHidden) <= 1, 'panel height stays consistent on hidden tab');
+    shadow.querySelector('.tab[data-tab="all"]').click();
+    await wait(40);
+
+    // Verify smart readability analyzer (calm vs busy image), presets, and manual slider takeover
+    window.fixtureItems = [
+      { id: 'calm', title: 'Calm Sky', kind: 'image', source: 'custom', ext: '.svg', mediaUrl: window.fixtureCalmUrl, hasThumb: true, thumbUrl: window.fixtureCalmUrl },
+      { id: 'busy', title: 'Busy Neon', kind: 'image', source: 'custom', ext: '.svg', mediaUrl: window.fixtureBusyUrl, hasThumb: true, thumbUrl: window.fixtureBusyUrl },
+    ];
+    button('refreshBtn').click();
+    await wait(80);
+    shadow.querySelector('.card[data-id="calm"] .card-select').click();
+    await wait(140);
+    check(button('smartEyeText').textContent === '智能 · 清爽', 'calm wallpaper keeps crisp look under smart readability');
+    check(document.documentElement.style.getPropertyValue('--agy-bg-blur') === '0px', 'calm wallpaper has zero bg blur');
+
+    shadow.querySelector('.card[data-id="busy"] .card-select').click();
+    await wait(160);
+    check(button('smartEyeText').textContent === '智能 · 已柔和', 'busy wallpaper triggers gentle smart readability softening');
+    check(document.documentElement.style.getPropertyValue('--agy-bg-blur') === '0px', 'smart readability never auto-blurs the wallpaper');
+    const smartVeil = parseFloat(document.documentElement.style.getPropertyValue('--agy-veil-alpha'));
+    check(smartVeil > 0.36 && smartVeil <= 0.54, 'busy wallpaper applies gentle veil boost without washing out');
+    check(parseFloat(document.documentElement.style.getPropertyValue('--agy-reading-scrim')) > 0, 'busy wallpaper adds subtle center reading scrim');
+
+    // Manual slider drag hands control cleanly back to the user
+    const rngVeil = button('rngVeil');
+    rngVeil.value = '0.42';
+    rngVeil.dispatchEvent(new Event('input'));
+    await wait(40);
+    check(button('smartEyeBtn').getAttribute('aria-pressed') === 'false', 'manual slider drag takes over from smart readability');
+    check(document.documentElement.style.getPropertyValue('--agy-veil-alpha') === '0.42', 'manual veil value applied without snap-back');
+
+    // Presets: vivid -> eyecare -> balanced + smart toggle
+    shadow.querySelector('#presetPills [data-preset="vivid"]').click();
+    await wait(40);
+    check(document.documentElement.style.getPropertyValue('--agy-veil-alpha') === '0.18' && document.documentElement.style.getPropertyValue('--agy-bg-blur') === '0px', 'vivid preset restores crisp transparency');
+    shadow.querySelector('#presetPills [data-preset="eyecare"]').click();
+    await wait(40);
+    check(document.documentElement.style.getPropertyValue('--agy-bg-blur') === '1.5px' && parseFloat(document.documentElement.style.getPropertyValue('--agy-reading-scrim')) > 0, 'eyecare preset enables light bg blur and reading scrim');
+    button('resetLookBtn').click();
+    await wait(60);
+    check(button('smartEyeBtn').getAttribute('aria-pressed') === 'true' && !shadow.querySelector('#presetPills .pill-btn.active'), 'resetLookBtn restores smartReadability default without conflicting preset highlight');
+    shadow.querySelector('#presetPills [data-preset="balanced"]').click();
+    await wait(40);
+    check(button('smartEyeBtn').getAttribute('aria-pressed') === 'false' && shadow.querySelector('#presetPills [data-preset="balanced"]').classList.contains('active'), 'balanced preset uniformly turns off smartReadability');
+    button('resetLookBtn').click();
+    await wait(60);
+
+    window.fixtureItems = [{ id: 'photo', title: 'Lake', kind: 'image', source: 'custom', ext: '.png', mediaUrl: '/photo.svg' }];
+    button('refreshBtn').click();
+    await wait(80);
 
     window.fixtureFailConfigPost = true;
     button('enableSwitch').click();
@@ -107,10 +207,23 @@ test('wallpaper panel uses current settings, stable surfaces and actionable empt
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }));
   await copyFile(new URL('../client-inject.js', import.meta.url), path.join(root, 'client-inject.js'));
   await writeFile(path.join(root, 'photo.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
+  const calmSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="36"><rect width="64" height="36" fill="#eef4fb"/></svg>';
+  const busyCells = [];
+  for (let y = 0; y < 36; y += 3) {
+    for (let x = 0; x < 64; x += 4) {
+      const fill = ((x / 4 + y / 3) % 2 === 0) ? '#ff006e' : '#00f5d4';
+      busyCells.push(`<rect x="${x}" y="${y}" width="4" height="3" fill="${fill}"/>`);
+    }
+  }
+  const busySvg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="36">${busyCells.join('')}</svg>`;
+  const calmDataUrl = 'data:image/svg+xml;base64,' + Buffer.from(calmSvg).toString('base64');
+  const busyDataUrl = 'data:image/svg+xml;base64,' + Buffer.from(busySvg).toString('base64');
   const page = path.join(root, 'panel.html');
   await writeFile(page, [
     '<!doctype html><meta charset="utf-8"><title>Fixture</title><body><main id="root"><div id="surface" style="width:600px;height:440px;background:rgb(250,250,250)">Host panel</div></main><output id="result">pending</output>',
     '<script>',
+    `window.fixtureCalmUrl = ${JSON.stringify(calmDataUrl)};`,
+    `window.fixtureBusyUrl = ${JSON.stringify(busyDataUrl)};`,
     "window.fixtureItems = [{id:'photo',title:'Lake',kind:'image',source:'custom',ext:'.png',mediaUrl:'/photo.svg'}];",
     "window.fixtureTokens = [];",
     "window.__AGY_WP_BOOTSTRAP__ = { serverUrl: location.href.replace(/\\/[^/]*$/, ''), session: 'session-a', apiToken: 'fixture-a', config: {selectedId:''} };",

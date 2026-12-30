@@ -71,7 +71,7 @@ Most IDE/app wallpaper tools only support static images or plain `.mp4` videos a
 
 | Category | Highlights |
 | :--- | :--- |
-| **Adaptive Light & Dark Glass Theme** | Real-time automatic Light/Dark detection that follows Antigravity & OS theme switches instantly (plus manual **Auto / Light / Dark** switch) + draggable glass panel with live sliders for **Veil Opacity**, **Sidebar Opacity**, **Input Opacity**, **Content Opacity**, **Backdrop Blur**, **Brightness**, and **Saturation**. |
+| **Adaptive Glass Theme & Smart Readability** | Real-time automatic Light/Dark detection (plus manual **Auto / Light / Dark**), one-click **Vivid / Balanced / Eye-Care** presets, and optional **Smart Readability** (local offscreen canvas analysis keeps wallpapers sharp with zero auto-blur while adding a subtle reading cushion and light veil/saturation balance on busy high-contrast wallpapers, handing control back the instant you drag a slider) + live sliders for **Veil**, **Sidebar**, **Input**, **Backdrop Blur**, **Background Blur**, **Content**, **Brightness**, and **Saturation**. |
 | **Local Custom Wallpapers** | Drop `.mp4`, `.webm`, `.mov`, `.m4v`, `.gif`, `.png`, `.jpg`, `.jpeg`, `.webp` directly into `custom-wallpapers/` and apply immediately with HTTP Range streaming. |
 | **Smart Wallpaper Engine Integration** | Scans **all** Steam libraries across drives (modern & legacy `libraryfolders.vdf`), **defaults to the currently logged-in Steam account's subscriptions** (`appworkshop_431960.acf` + automatic rescue of frequently used shared wallpapers from WE `config.json`), filters unsubscribed orphans & broken folders, and includes a dedicated **Hidden** tab for per-wallpaper restore + built-in 18+ filtering. |
 | **Scene Wallpaper Conversion & Time-of-Day** | One-click conversion of Wallpaper Engine **Scene** wallpapers into seamless looping `.mp4` (using `wallpaper64.exe` + FFmpeg), including automatic multi-slot **Morning / Day / Dusk / Night** extraction, real-time time-of-day switching, safe cancel confirmation, and zero-residue temp cleanup. |
@@ -178,7 +178,7 @@ If you own Steam **Wallpaper Engine** and want one-click **Scene** conversion, i
 ```powershell
 winget install Gyan.FFmpeg
 ```
-*(Or drop portable `ffmpeg.exe` + `ffprobe.exe` into `tools/`.)* Then open the floating panel → **Scene** tab → click any Scene card → click **Start Recording & Apply**!
+*(Or drop portable `ffmpeg.exe` + `ffprobe.exe` into `tools/`.)* Then open the floating panel → click any **Scene** card (badged for recording) right in **All** or **Scene** → click **Start Recording & Apply**!
 
 ### One-Click Restore / Uninstall
 
@@ -210,7 +210,7 @@ A slim `25px` full-pill status bar perches cleanly above the composer — transp
 - **Official Account Quotas (Gemini / Claude)**: Displays official Gemini & Claude icons and automatically follows the active model on a crisp single line. Powered by the optional official Antigravity CLI (`agy`) with built-in one-click installation and browser OAuth refresh.
 
 ### Adding Local Wallpapers
-Open the floating panel → **Custom** tab → click **Folder** (or open `custom-wallpapers/`), drop any video/GIF/image inside, then click **Refresh**.
+Open the floating panel → click **Folder** next to the search box (or open `custom-wallpapers/`), drop any video/GIF/image inside, then click **Refresh** (you can also filter to local files anytime via the **Custom Only** source pill).
 
 ### Optional Background Guard (Works Regardless of How Antigravity Is Launched)
 Open the floating panel → **Startup** tab → toggle **Background Guard** ON (or run `powershell -ExecutionPolicy Bypass -File .\apply-guard.ps1 -Enable -SkipInitialRunning`).

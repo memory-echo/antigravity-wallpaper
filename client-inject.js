@@ -3,7 +3,7 @@
   const SERVER_URL = boot.serverUrl || 'http://127.0.0.1:17823';
   const API_TOKEN = boot.apiToken || '';
   const APP_VERSION = boot.version || '1.4.1';
-  const INJECT_VERSION = 28;
+  const INJECT_VERSION = 33;
 
   function apiHeaders(extra = {}) {
     return API_TOKEN ? { 'X-Agy-Token': API_TOKEN, ...extra } : { ...extra };
@@ -11,6 +11,7 @@
 
   function authAssetUrl(relPath) {
     if (!relPath) return '';
+    if (/^data:/i.test(relPath)) return relPath;
     const base = `${SERVER_URL}${relPath}`;
     if (!API_TOKEN || relPath.startsWith('/web/')) return base;
     const sep = base.includes('?') ? '&' : '?';
@@ -68,8 +69,10 @@
     inputOpacity: 0.56,
     contentOpacity: 0.86,
     blurPx: 14,
+    bgBlurPx: 0,
     brightness: 1.04,
     saturation: 1.05,
+    smartReadability: true,
     splashEnabled: false,
     splashMuted: true,
     splashVolume: 0.6,
@@ -79,6 +82,42 @@
     checkUpdates: true,
     dismissedUpdateVersion: '',
     usageBar: { ...DEFAULT_USAGE_BAR },
+  };
+
+  const LOOK_PRESETS = {
+    vivid: {
+      veilOpacity: 0.18,
+      sidebarOpacity: 0,
+      inputOpacity: 0.46,
+      contentOpacity: 0.80,
+      blurPx: 12,
+      bgBlurPx: 0,
+      brightness: 1.04,
+      saturation: 1.08,
+      smartReadability: false,
+    },
+    balanced: {
+      veilOpacity: 0.36,
+      sidebarOpacity: 0,
+      inputOpacity: 0.56,
+      contentOpacity: 0.86,
+      blurPx: 14,
+      bgBlurPx: 0,
+      brightness: 1.04,
+      saturation: 1.05,
+      smartReadability: false,
+    },
+    eyecare: {
+      veilOpacity: 0.48,
+      sidebarOpacity: 0.16,
+      inputOpacity: 0.68,
+      contentOpacity: 0.90,
+      blurPx: 15,
+      bgBlurPx: 1.5,
+      brightness: 1.0,
+      saturation: 0.94,
+      smartReadability: false,
+    },
   };
 
   let state = {
@@ -99,7 +138,7 @@
     guard: { loaded: false, busy: false, enabled: false, running: false, error: '' },
     usageStatus: { loaded: false, loading: false, copied: false, snapshot: null },
     panelOpen: false,
-    activeTab: 'all', // 'all' | 'video' | 'scene' | 'custom' | 'hidden' | 'usage' | 'splash'
+    activeTab: 'all', // 'all' | 'video' | 'scene' | 'hidden' | 'usage' | 'splash'
     search: '',
     advancedSlidersOpen: false,
     pendingSceneId: '',
@@ -110,6 +149,8 @@
     confirmCancelScene: false,
     dismissedBannerKey: '',
     effectiveTheme: 'light',
+    readabilityKey: '',
+    readabilityMetrics: null,
   };
 
   // ============================================================================
@@ -234,6 +275,9 @@
         --agy-input-alpha: 0.56;
         --agy-content-alpha: 0.86;
         --agy-blur: 14px;
+        --agy-bg-blur: 0px;
+        --agy-bg-scale: 1;
+        --agy-reading-scrim: 0;
         --agy-brightness: 1.04;
         --agy-saturation: 1.05;
         --agy-surface-rgb: 255, 255, 255;
@@ -283,14 +327,20 @@
         height: 100%;
         object-fit: cover;
         border: 0;
-        filter: brightness(var(--agy-brightness)) saturate(var(--agy-saturation));
-        transform: translateZ(0);
+        filter: brightness(var(--agy-brightness)) saturate(var(--agy-saturation)) blur(var(--agy-bg-blur));
+        transform: scale(var(--agy-bg-scale)) translateZ(0);
+        transition: filter 0.28s ease, transform 0.28s ease;
       }
       #agy-wp-veil {
         position: absolute;
         inset: 0;
-        background: rgba(var(--agy-surface-rgb), var(--agy-veil-alpha));
-        transition: background 0.18s ease;
+        background:
+          radial-gradient(ellipse 74% 88% at 54% 50%,
+            rgba(var(--agy-surface-rgb), var(--agy-reading-scrim)) 0%,
+            rgba(var(--agy-surface-rgb), calc(var(--agy-reading-scrim) * 0.55)) 58%,
+            transparent 100%),
+          rgba(var(--agy-surface-rgb), var(--agy-veil-alpha));
+        transition: background 0.28s ease;
       }
 
     `;
@@ -557,6 +607,275 @@
     return picked;
   }
 
+  // ============================================================================
+  // Smart Wallpaper Readability Analyzer (Local Offscreen Canvas, Zero Deps)
+  // ============================================================================
+  const readabilityCache = new Map();
+  let readabilityToken = 0;
+
+  function clamp01(v) {
+    return v < 0 ? 0 : (v > 1 ? 1 : v);
+  }
+
+  function analyzePixelSource(source) {
+    if (!source) return null;
+    try {
+      const w = 64;
+      const h = 36;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+      ctx.drawImage(source, 0, 0, w, h);
+      const data = ctx.getImageData(0, 0, w, h).data;
+      const lum = new Float32Array(w * h);
+      const sat = new Float32Array(w * h);
+      for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+        const r = data[i] / 255;
+        const g = data[i + 1] / 255;
+        const b = data[i + 2] / 255;
+        lum[p] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        sat[p] = maxC > 0 ? (maxC - minC) / maxC : 0;
+      }
+
+      // Focus on the central reading area where chat text & code sit
+      const x0 = 10;
+      const x1 = 56;
+      const y0 = 3;
+      const y1 = 33;
+      let count = 0;
+      let sumL = 0;
+      let sumL2 = 0;
+      let sumSat = 0;
+      let sumEdge = 0;
+      let busyPx = 0;
+
+      for (let y = y0; y < y1; y++) {
+        const row = y * w;
+        for (let x = x0; x < x1; x++) {
+          const idx = row + x;
+          const l = lum[idx];
+          sumL += l;
+          sumL2 += l * l;
+          sumSat += sat[idx];
+
+          const gx = Math.abs(lum[idx + 1] - lum[idx - 1]);
+          const gy = Math.abs(lum[idx + w] - lum[idx - w]);
+          const lEdge = (gx + gy) * 0.5;
+
+          const iL = (idx - 1) * 4;
+          const iR = (idx + 1) * 4;
+          const iT = (idx - w) * 4;
+          const iB = (idx + w) * 4;
+          const cEdge = (
+            Math.abs(data[iR] - data[iL]) +
+            Math.abs(data[iR + 1] - data[iL + 1]) +
+            Math.abs(data[iR + 2] - data[iL + 2]) +
+            Math.abs(data[iB] - data[iT]) +
+            Math.abs(data[iB + 1] - data[iT + 1]) +
+            Math.abs(data[iB + 2] - data[iT + 2])
+          ) / (255 * 6);
+
+          const edge = lEdge > cEdge ? lEdge : cEdge;
+          sumEdge += edge;
+          if (edge > 0.11) busyPx++;
+          count++;
+        }
+      }
+      if (count === 0) return null;
+      const meanL = sumL / count;
+      const varianceL = Math.max(0, sumL2 / count - meanL * meanL);
+      const stdL = Math.sqrt(varianceL);
+      const meanSat = sumSat / count;
+      const meanEdge = sumEdge / count;
+      const busyFrac = busyPx / count;
+
+      const edgeScore = clamp01(meanEdge / 0.13);
+      const busyFracScore = clamp01(busyFrac / 0.42);
+      const contrastScore = clamp01(stdL / 0.28);
+      const satScore = clamp01((meanSat - 0.25) / 0.45);
+      const busyScore = clamp01(
+        0.40 * edgeScore + 0.25 * busyFracScore + 0.20 * contrastScore + 0.15 * satScore
+      );
+      return { meanL, stdL, meanSat, meanEdge, busyFrac, busyScore };
+    } catch {
+      return null;
+    }
+  }
+
+  function computeEffectiveLook(cfg, metrics = state.readabilityMetrics, effectiveTheme = state.effectiveTheme) {
+    const baseVeil = Number(cfg.veilOpacity ?? DEFAULT_UI.veilOpacity);
+    const baseSidebar = Number(cfg.sidebarOpacity ?? DEFAULT_UI.sidebarOpacity);
+    const baseBgBlur = Number(cfg.bgBlurPx ?? DEFAULT_UI.bgBlurPx);
+    const baseBrightness = Number(cfg.brightness ?? DEFAULT_UI.brightness);
+    const baseSaturation = Number(cfg.saturation ?? DEFAULT_UI.saturation);
+
+    let baseScrim = 0;
+    if (baseBgBlur >= 1.5 || baseVeil >= 0.46) {
+      const ratio = Math.max(baseBgBlur / 3, (baseVeil - 0.44) / 0.14);
+      baseScrim = Number((clamp01(ratio) * 0.10).toFixed(2));
+    }
+
+    const smartOn = cfg.smartReadability !== false;
+    if (!smartOn || !metrics) {
+      return {
+        veilOpacity: baseVeil,
+        sidebarOpacity: baseSidebar,
+        bgBlurPx: baseBgBlur,
+        brightness: baseBrightness,
+        saturation: baseSaturation,
+        readingScrim: baseScrim,
+        smartApplied: false,
+        level: metrics ? (metrics.busyScore >= 0.62 ? 'busy' : (metrics.busyScore >= 0.42 ? 'moderate' : 'calm')) : 'unknown',
+        busyScore: metrics ? metrics.busyScore : null,
+        deltaVeil: 0,
+        deltaBgBlur: 0,
+        deltaSat: 0,
+      };
+    }
+
+    const busy = metrics.busyScore;
+    const themeClash = effectiveTheme === 'dark'
+      ? clamp01((metrics.meanL - 0.38) / 0.52)
+      : clamp01((0.62 - metrics.meanL) / 0.52);
+    const busyFactor = clamp01((busy - 0.42) / 0.48);
+    const clashFactor = clamp01((themeClash - 0.48) / 0.48);
+    const intensity = clamp01(Math.max(busyFactor, clashFactor * 0.68, busyFactor * 0.72 + clashFactor * 0.38));
+
+    if (intensity <= 0.05) {
+      return {
+        veilOpacity: baseVeil,
+        sidebarOpacity: baseSidebar,
+        bgBlurPx: baseBgBlur,
+        brightness: baseBrightness,
+        saturation: baseSaturation,
+        readingScrim: baseScrim,
+        smartApplied: false,
+        level: 'calm',
+        busyScore: busy,
+        deltaVeil: 0,
+        deltaBgBlur: 0,
+        deltaSat: 0,
+      };
+    }
+
+    // Keep wallpaper sharp: never auto-blur the background; use only subtle veil, reading cushion, and slight desaturation.
+    const rawDeltaVeil = Number((intensity * 0.11).toFixed(2));
+    const rawDeltaSat = Number((-busyFactor * 0.08).toFixed(2));
+    const rawDeltaScrim = Number((intensity * 0.12).toFixed(2));
+    const rawDeltaSidebar = baseSidebar < 0.08 ? Number((intensity * 0.10).toFixed(2)) : 0;
+
+    const veilOpacity = Math.min(0.54, Math.max(baseVeil, Number((baseVeil + rawDeltaVeil).toFixed(2))));
+    const bgBlurPx = baseBgBlur;
+    const saturation = Math.max(0.86, Math.min(baseSaturation, Number((baseSaturation + rawDeltaSat).toFixed(2))));
+    const sidebarOpacity = Math.min(0.18, Math.max(baseSidebar, Number((baseSidebar + rawDeltaSidebar).toFixed(2))));
+    const readingScrim = Math.min(0.14, Math.max(baseScrim, rawDeltaScrim));
+
+    const deltaVeil = Number((veilOpacity - baseVeil).toFixed(2));
+    const deltaBgBlur = 0;
+    const deltaSat = Number((saturation - baseSaturation).toFixed(2));
+    const smartApplied = deltaVeil > 0.005 || deltaSat < -0.005 || readingScrim > baseScrim + 0.01;
+
+    return {
+      veilOpacity,
+      sidebarOpacity,
+      bgBlurPx,
+      brightness: baseBrightness,
+      saturation,
+      readingScrim,
+      smartApplied,
+      level: intensity >= 0.62 ? 'busy' : 'moderate',
+      busyScore: busy,
+      deltaVeil,
+      deltaBgBlur,
+      deltaSat,
+    };
+  }
+
+  function detectActivePreset(cfg) {
+    if (cfg.smartReadability !== false) return '';
+    const close = (a, b, eps = 0.02) => Math.abs(Number(a) - Number(b)) <= eps;
+    for (const [name, p] of Object.entries(LOOK_PRESETS)) {
+      if (
+        close(cfg.veilOpacity ?? DEFAULT_UI.veilOpacity, p.veilOpacity, 0.02) &&
+        close(cfg.bgBlurPx ?? DEFAULT_UI.bgBlurPx, p.bgBlurPx, 0.3) &&
+        close(cfg.saturation ?? DEFAULT_UI.saturation, p.saturation, 0.03) &&
+        close(cfg.sidebarOpacity ?? DEFAULT_UI.sidebarOpacity, p.sidebarOpacity, 0.03)
+      ) {
+        return name;
+      }
+    }
+    return '';
+  }
+
+  function scheduleReadabilityAnalysis(item, activeTimeSlot, mediaEl) {
+    if (!item || !state.config.enabled || !state.config.selectedId) {
+      if (state.readabilityKey || state.readabilityMetrics) {
+        state.readabilityKey = '';
+        state.readabilityMetrics = null;
+        applyCssVars(state.config);
+        syncUiControls();
+      }
+      return;
+    }
+
+    const sampleRel = (activeTimeSlot && activeTimeSlot.thumbUrl) || item.thumbUrl || (item.kind === 'image' ? item.mediaUrl : '');
+    const analysisKey = `${item.id}|${sampleRel || (activeTimeSlot ? activeTimeSlot.key : '')}`;
+    if (analysisKey === state.readabilityKey && state.readabilityMetrics) {
+      return;
+    }
+    state.readabilityKey = analysisKey;
+
+    if (readabilityCache.has(analysisKey)) {
+      state.readabilityMetrics = readabilityCache.get(analysisKey);
+      applyCssVars(state.config);
+      syncUiControls();
+      return;
+    }
+
+    const token = ++readabilityToken;
+    const commit = (metrics) => {
+      if (disposed || token !== readabilityToken || state.readabilityKey !== analysisKey) return;
+      if (metrics) {
+        readabilityCache.set(analysisKey, metrics);
+        state.readabilityMetrics = metrics;
+      } else {
+        state.readabilityMetrics = null;
+      }
+      applyCssVars(state.config);
+      syncUiControls();
+    };
+
+    if (sampleRel) {
+      const sampleUrl = authAssetUrl(sampleRel);
+      const probe = new Image();
+      if (/^https?:\/\//i.test(sampleUrl)) {
+        probe.crossOrigin = 'anonymous';
+      }
+      probe.decoding = 'async';
+      probe.onload = () => commit(analyzePixelSource(probe));
+      probe.onerror = () => commit(null);
+      probe.src = sampleUrl;
+      return;
+    }
+
+    if (mediaEl && mediaEl.tagName === 'VIDEO') {
+      const sampleVideo = () => {
+        if (mediaEl.videoWidth > 0 && mediaEl.videoHeight > 0) {
+          commit(analyzePixelSource(mediaEl));
+        }
+      };
+      if (mediaEl.readyState >= 2) sampleVideo();
+      else mediaEl.addEventListener('loadeddata', sampleVideo, { once: true });
+      return;
+    }
+
+    state.readabilityMetrics = null;
+  }
+
   function updateBackgroundMedia() {
     const layer = ensureBgLayer();
     if (!layer) return;
@@ -577,6 +896,7 @@
         slot.innerHTML = '';
         currentMediaKey = '';
       }
+      scheduleReadabilityAnalysis(null, null, null);
       clearZones();
       return;
     }
@@ -587,6 +907,7 @@
     const nextKey = `${item.id}|${effectiveKind}|${effectiveMediaUrl}`;
     const prevItemId = currentMediaKey ? currentMediaKey.split('|')[0] : '';
     const isSameTimevarCrossfade = Boolean(item.kind === 'timevar' && prevItemId === item.id && currentMediaKey !== nextKey);
+    let activeMediaEl = slot.querySelector('.agy-wp-media');
 
     if (currentMediaKey !== nextKey) {
       currentMediaKey = nextKey;
@@ -594,11 +915,13 @@
       if (effectiveKind === 'video') {
         const video = document.createElement('video');
         video.className = 'agy-wp-media';
+        if (/^https?:\/\//i.test(fullUrl)) video.crossOrigin = 'anonymous';
         video.autoplay = true;
         video.loop = true;
         video.muted = true;
         video.playsInline = true;
         video.src = fullUrl;
+        activeMediaEl = video;
 
         if (isSameTimevarCrossfade && slot.children.length > 0) {
           const oldNodes = [...slot.children];
@@ -641,9 +964,11 @@
         slot.innerHTML = '';
         const img = document.createElement('img');
         img.className = 'agy-wp-media';
+        if (/^https?:\/\//i.test(fullUrl)) img.crossOrigin = 'anonymous';
         img.src = fullUrl;
         img.alt = '';
         slot.appendChild(img);
+        activeMediaEl = img;
       } else if (effectiveKind === 'web') {
         slot.innerHTML = '';
         const iframe = document.createElement('iframe');
@@ -651,6 +976,7 @@
         iframe.src = fullUrl;
         iframe.sandbox = 'allow-scripts allow-same-origin';
         slot.appendChild(iframe);
+        activeMediaEl = iframe;
       }
     } else {
       const vids = slot.querySelectorAll('video');
@@ -659,6 +985,7 @@
         if (!state.config.paused && vid.paused) vid.play().catch(() => {});
       }
     }
+    scheduleReadabilityAnalysis(item, activeTimeSlot, activeMediaEl);
     scheduleZoneTagging(100);
   }
 
@@ -1016,15 +1343,20 @@
   // Config Application & Server Sync
   // ============================================================================
   function applyCssVars(cfg) {
+    const eff = computeEffectiveLook(cfg);
     const rootStyle = document.documentElement.style;
-    rootStyle.setProperty('--agy-veil-alpha', String(cfg.veilOpacity ?? 0.36));
-    rootStyle.setProperty('--agy-sidebar-alpha', String(cfg.sidebarOpacity ?? 0));
+    const bgScale = eff.bgBlurPx > 0 ? Number((1 + eff.bgBlurPx * 0.008).toFixed(4)) : 1;
+    rootStyle.setProperty('--agy-veil-alpha', String(eff.veilOpacity));
+    rootStyle.setProperty('--agy-sidebar-alpha', String(eff.sidebarOpacity));
     rootStyle.setProperty('--agy-input-alpha', String(cfg.inputOpacity ?? 0.56));
     rootStyle.setProperty('--agy-content-alpha', String(cfg.contentOpacity ?? 0.86));
     rootStyle.setProperty('--agy-blur', `${cfg.blurPx ?? 14}px`);
-    rootStyle.setProperty('--agy-brightness', String(cfg.brightness ?? 1.04));
-    rootStyle.setProperty('--agy-saturation', String(cfg.saturation ?? 1.05));
-    document.documentElement.classList.toggle('agy-wp-sidebar-tinted', Number(cfg.sidebarOpacity ?? 0) > 0.01);
+    rootStyle.setProperty('--agy-bg-blur', `${eff.bgBlurPx}px`);
+    rootStyle.setProperty('--agy-bg-scale', String(bgScale));
+    rootStyle.setProperty('--agy-reading-scrim', String(eff.readingScrim));
+    rootStyle.setProperty('--agy-brightness', String(eff.brightness));
+    rootStyle.setProperty('--agy-saturation', String(eff.saturation));
+    document.documentElement.classList.toggle('agy-wp-sidebar-tinted', Number(eff.sidebarOpacity) > 0.01);
   }
 
   let lastMissingRefetchId = '';
@@ -1438,7 +1770,8 @@
           position: fixed;
           width: 426px;
           max-width: calc(100vw - 28px);
-          max-height: min(76vh, 660px);
+          height: min(76vh, 660px);
+          max-height: calc(100vh - 28px);
           display: none;
           flex-direction: column;
           background: rgba(255, 255, 255, 0.82);
@@ -1523,6 +1856,7 @@
         }
 
         .head {
+          flex-shrink: 0;
           display: flex;
           align-items: center;
           justify-content: space-between;
@@ -1599,6 +1933,7 @@
         .switch.on::after { transform: translateX(14px); }
 
         .toolbar {
+          flex-shrink: 0;
           padding: 10px 16px 8px;
           display: flex;
           flex-direction: column;
@@ -1606,7 +1941,8 @@
         }
         .tabs {
           display: grid;
-          grid-template-columns: repeat(7, minmax(0, 1fr));
+          grid-auto-flow: column;
+          grid-auto-columns: minmax(0, 1fr);
           background: rgba(241, 245, 249, 0.85);
           padding: 3px;
           border-radius: 10px;
@@ -1855,7 +2191,7 @@
 
         .body {
           flex: 1;
-          min-height: 180px;
+          min-height: 0;
           overflow-y: auto;
           padding: 4px 16px 12px;
         }
@@ -2014,6 +2350,7 @@
         }
 
         .footer {
+          flex-shrink: 0;
           border-top: 1px solid rgba(15, 23, 42, 0.06);
           background: rgba(248, 250, 252, 0.72);
           padding: 10px 16px 12px;
@@ -2149,6 +2486,95 @@
           display: flex;
           align-items: center;
           gap: 6px;
+        }
+        .preset-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px;
+          font-size: 11px;
+          color: #475569;
+        }
+        .preset-left {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .smart-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          height: 22px;
+          padding: 0 8px;
+          border-radius: 999px;
+          border: 1px solid rgba(15, 23, 42, 0.10);
+          background: rgba(255, 255, 255, 0.65);
+          color: #475569;
+          font-size: 10.5px;
+          font-weight: 500;
+          cursor: pointer;
+          white-space: nowrap;
+          transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        }
+        .smart-chip:hover {
+          background: #ffffff;
+          color: #0f172a;
+        }
+        .smart-chip.on {
+          background: rgba(239, 246, 255, 0.92);
+          border-color: rgba(37, 99, 235, 0.42);
+          color: #1d4ed8;
+        }
+        .smart-chip.boosted {
+          background: rgba(236, 253, 245, 0.92);
+          border-color: rgba(16, 185, 129, 0.46);
+          color: #047857;
+        }
+        .smart-dot {
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          background: #94a3b8;
+          flex-shrink: 0;
+        }
+        .smart-chip.on .smart-dot { background: #3b82f6; }
+        .smart-chip.boosted .smart-dot { background: #10b981; }
+        .panel.wp-glass .preset-row { color: #334155; }
+        .panel.wp-glass .smart-chip {
+          background: rgba(255, 255, 255, 0.28);
+          border-color: rgba(255, 255, 255, 0.48);
+          color: #1e293b;
+        }
+        .panel.wp-glass .smart-chip.on {
+          background: rgba(239, 246, 255, 0.62);
+          border-color: rgba(37, 99, 235, 0.45);
+          color: #1d4ed8;
+        }
+        .panel.wp-glass .smart-chip.boosted {
+          background: rgba(236, 253, 245, 0.66);
+          border-color: rgba(16, 185, 129, 0.48);
+          color: #065f46;
+        }
+        .panel.dark .preset-row { color: #94a3b8; }
+        .panel.dark.wp-glass .preset-row { color: #cbd5e1; }
+        .panel.dark .smart-chip {
+          background: rgba(255, 255, 255, 0.07);
+          border-color: rgba(255, 255, 255, 0.13);
+          color: #cbd5e1;
+        }
+        .panel.dark .smart-chip:hover {
+          background: rgba(255, 255, 255, 0.14);
+          color: #f8fafc;
+        }
+        .panel.dark .smart-chip.on {
+          background: rgba(37, 99, 235, 0.24);
+          border-color: rgba(96, 165, 250, 0.48);
+          color: #93c5fd;
+        }
+        .panel.dark .smart-chip.boosted {
+          background: rgba(16, 185, 129, 0.22);
+          border-color: rgba(52, 211, 153, 0.46);
+          color: #6ee7b7;
         }
         .sliders-advanced {
           display: none;
@@ -2601,13 +3027,12 @@
 
         <div class="toolbar">
           <div class="tabs" id="tabs">
-            <button class="tab active" data-tab="all">全部</button>
-            <button class="tab" data-tab="video">视频</button>
-            <button class="tab" data-tab="scene">场景</button>
-            <button class="tab" data-tab="custom">自定义</button>
-            <button class="tab" data-tab="hidden" id="hiddenTabBtn">已隐藏</button>
-            <button class="tab" data-tab="usage">状态条</button>
-            <button class="tab" data-tab="splash">启动</button>
+            <button class="tab active" data-tab="all" type="button">全部</button>
+            <button class="tab" data-tab="video" type="button">视频</button>
+            <button class="tab" data-tab="scene" type="button">场景</button>
+            <button class="tab" data-tab="hidden" id="hiddenTabBtn" type="button">已隐藏</button>
+            <button class="tab" data-tab="usage" type="button">状态条</button>
+            <button class="tab" data-tab="splash" type="button">启动</button>
           </div>
           <div class="search-row" id="searchRow">
             <input class="search" id="searchInput" type="text" placeholder="搜索壁纸名称..." />
@@ -2657,6 +3082,20 @@
               <button class="icon-btn" id="resetLookBtn" type="button">恢复默认</button>
             </div>
           </div>
+          <div class="preset-row">
+            <div class="preset-left">
+              <span>观感预设</span>
+              <div class="pill-group" id="presetPills" title="一键切换背景通透度与阅读护眼强度">
+                <button class="pill-btn" data-preset="vivid" type="button" title="低遮罩高鲜艳，适合素雅壁纸或通透党">通透</button>
+                <button class="pill-btn" data-preset="balanced" type="button" title="默认均衡观感">均衡</button>
+                <button class="pill-btn" data-preset="eyecare" type="button" title="轻度柔光 + 柔和正文底板 + 微量背景柔焦，兼顾清晰与护眼">护眼</button>
+              </div>
+            </div>
+            <button class="smart-chip" id="smartEyeBtn" type="button" aria-pressed="true" title="自动识别花壁纸并轻度柔和文字区（不自动模糊壁纸）；手动拖动滑块即接管">
+              <span class="smart-dot"></span>
+              <span id="smartEyeText">智能护眼</span>
+            </button>
+          </div>
           <div class="sliders-grid" id="slidersGrid">
             <div class="slider-item">
               <div class="slider-label"><span id="lblVeil">柔光遮罩</span><span id="valVeil">36%</span></div>
@@ -2676,6 +3115,10 @@
             </div>
           </div>
           <div class="sliders-advanced" id="slidersAdvanced">
+            <div class="slider-item">
+              <div class="slider-label"><span>背景柔焦</span><span id="valBgBlur">0px</span></div>
+              <input id="rngBgBlur" type="range" min="0" max="12" step="0.5" />
+            </div>
             <div class="slider-item">
               <div class="slider-label"><span>浮层/代码底色</span><span id="valContent">86%</span></div>
               <input id="rngContent" type="range" min="0.45" max="0.98" step="0.02" />
@@ -2719,6 +3162,9 @@
       bodyArea: shadow.getElementById('bodyArea'),
       footerArea: shadow.getElementById('footerArea'),
       themePills: shadow.getElementById('themePills'),
+      presetPills: shadow.getElementById('presetPills'),
+      smartEyeBtn: shadow.getElementById('smartEyeBtn'),
+      smartEyeText: shadow.getElementById('smartEyeText'),
       advSlidersBtn: shadow.getElementById('advSlidersBtn'),
       slidersAdvanced: shadow.getElementById('slidersAdvanced'),
       resetLookBtn: shadow.getElementById('resetLookBtn'),
@@ -2727,6 +3173,7 @@
       rngSidebar: shadow.getElementById('rngSidebar'),
       rngInput: shadow.getElementById('rngInput'),
       rngBlur: shadow.getElementById('rngBlur'),
+      rngBgBlur: shadow.getElementById('rngBgBlur'),
       rngContent: shadow.getElementById('rngContent'),
       rngBrightness: shadow.getElementById('rngBrightness'),
       rngSaturation: shadow.getElementById('rngSaturation'),
@@ -2734,6 +3181,7 @@
       valSidebar: shadow.getElementById('valSidebar'),
       valInput: shadow.getElementById('valInput'),
       valBlur: shadow.getElementById('valBlur'),
+      valBgBlur: shadow.getElementById('valBgBlur'),
       valContent: shadow.getElementById('valContent'),
       valBrightness: shadow.getElementById('valBrightness'),
       valSaturation: shadow.getElementById('valSaturation'),
@@ -2849,23 +3297,26 @@
       savePatch({ paused: !state.config.paused }, true);
     });
 
-    const switchTab = (nextTab) => {
-      if (!nextTab) return;
+    const switchTab = (rawTab) => {
+      if (!rawTab) return;
+      const nextTab = rawTab === 'custom' ? 'all' : rawTab;
+      if (state.activeTab !== nextTab) {
+        state.pendingSceneId = '';
+      }
       state.activeTab = nextTab;
       for (const t of refs.tabs.querySelectorAll('.tab')) {
         t.classList.toggle('active', t.dataset.tab === nextTab);
       }
       const isSplash = state.activeTab === 'splash';
       const isUsage = state.activeTab === 'usage';
-      const isCustom = state.activeTab === 'custom';
       const isHidden = state.activeTab === 'hidden';
       if (!isUsage && usageTabPollTimer) {
         clearInterval(usageTabPollTimer);
         usageTabPollTimer = null;
       }
       refs.searchRow.style.display = (isSplash || isUsage) ? 'none' : 'flex';
-      if (refs.scopeRow) refs.scopeRow.style.display = (isSplash || isUsage || isCustom || isHidden) ? 'none' : 'flex';
-      refs.filterRow.style.display = (isSplash || isUsage || isCustom || isHidden) ? 'none' : 'flex';
+      if (refs.scopeRow) refs.scopeRow.style.display = (isSplash || isUsage || isHidden) ? 'none' : 'flex';
+      refs.filterRow.style.display = (isSplash || isUsage || isHidden) ? 'none' : 'flex';
       refs.footerArea.style.display = isSplash ? 'none' : 'flex';
       if (isSplash) {
         loadSplash();
@@ -2920,6 +3371,23 @@
       });
     }
 
+    if (refs.presetPills) {
+      refs.presetPills.addEventListener('click', (e) => {
+        const btn = e.target.closest('.pill-btn');
+        if (!btn || !btn.dataset.preset) return;
+        const preset = LOOK_PRESETS[btn.dataset.preset];
+        if (!preset) return;
+        savePatch({ ...preset }, true);
+      });
+    }
+
+    if (refs.smartEyeBtn) {
+      refs.smartEyeBtn.addEventListener('click', () => {
+        const nextOn = state.config.smartReadability === false;
+        savePatch({ smartReadability: nextOn }, true);
+      });
+    }
+
     if (refs.advSlidersBtn && refs.slidersAdvanced) {
       refs.advSlidersBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2953,24 +3421,45 @@
         inputOpacity: DEFAULT_UI.inputOpacity,
         contentOpacity: DEFAULT_UI.contentOpacity,
         blurPx: DEFAULT_UI.blurPx,
+        bgBlurPx: DEFAULT_UI.bgBlurPx,
         brightness: DEFAULT_UI.brightness,
         saturation: DEFAULT_UI.saturation,
+        smartReadability: DEFAULT_UI.smartReadability,
       }, true);
     });
+
+    const buildSliderPatch = (key, val) => {
+      if (state.config.smartReadability === false) {
+        return { [key]: val };
+      }
+      const eff = computeEffectiveLook(state.config);
+      if (eff.smartApplied) {
+        return {
+          veilOpacity: eff.veilOpacity,
+          sidebarOpacity: eff.sidebarOpacity,
+          bgBlurPx: eff.bgBlurPx,
+          saturation: eff.saturation,
+          smartReadability: false,
+          [key]: val,
+        };
+      }
+      return { smartReadability: false, [key]: val };
+    };
 
     const bindSlider = (el, key) => {
       if (!el) return;
       el.addEventListener('input', () => {
-        savePatch({ [key]: Number(el.value) }, false);
+        savePatch(buildSliderPatch(key, Number(el.value)), false);
       });
       el.addEventListener('change', () => {
-        savePatch({ [key]: Number(el.value) }, true);
+        savePatch(buildSliderPatch(key, Number(el.value)), true);
       });
     };
     bindSlider(refs.rngVeil, 'veilOpacity');
     bindSlider(refs.rngSidebar, 'sidebarOpacity');
     bindSlider(refs.rngInput, 'inputOpacity');
     bindSlider(refs.rngBlur, 'blurPx');
+    bindSlider(refs.rngBgBlur, 'bgBlurPx');
     bindSlider(refs.rngContent, 'contentOpacity');
     bindSlider(refs.rngBrightness, 'brightness');
     bindSlider(refs.rngSaturation, 'saturation');
@@ -3042,25 +3531,62 @@
     if (refs.lblVeil) {
       refs.lblVeil.textContent = state.effectiveTheme === 'dark' ? '暗色柔光' : '浅白柔光';
     }
-    refs.rngVeil.value = String(c.veilOpacity);
-    refs.rngSidebar.value = String(c.sidebarOpacity);
+    const eff = computeEffectiveLook(c);
+    refs.rngVeil.value = String(eff.veilOpacity);
+    refs.rngSidebar.value = String(eff.sidebarOpacity);
     refs.rngInput.value = String(c.inputOpacity);
     refs.rngBlur.value = String(c.blurPx);
-    refs.valVeil.textContent = `${Math.round(c.veilOpacity * 100)}%`;
-    refs.valSidebar.textContent = `${Math.round(c.sidebarOpacity * 100)}%`;
+    refs.valVeil.textContent = `${Math.round(eff.veilOpacity * 100)}%`;
+    refs.valSidebar.textContent = `${Math.round(eff.sidebarOpacity * 100)}%`;
     refs.valInput.textContent = `${Math.round(c.inputOpacity * 100)}%`;
     refs.valBlur.textContent = `${Math.round(c.blurPx)}px`;
+    if (refs.rngBgBlur) {
+      refs.rngBgBlur.value = String(eff.bgBlurPx);
+      refs.valBgBlur.textContent = `${eff.bgBlurPx}px`;
+    }
     if (refs.rngContent) {
       refs.rngContent.value = String(c.contentOpacity ?? DEFAULT_UI.contentOpacity);
       refs.valContent.textContent = `${Math.round((c.contentOpacity ?? DEFAULT_UI.contentOpacity) * 100)}%`;
     }
     if (refs.rngBrightness) {
-      refs.rngBrightness.value = String(c.brightness ?? DEFAULT_UI.brightness);
-      refs.valBrightness.textContent = `${Math.round((c.brightness ?? DEFAULT_UI.brightness) * 100)}%`;
+      refs.rngBrightness.value = String(eff.brightness);
+      refs.valBrightness.textContent = `${Math.round(eff.brightness * 100)}%`;
     }
     if (refs.rngSaturation) {
-      refs.rngSaturation.value = String(c.saturation ?? DEFAULT_UI.saturation);
-      refs.valSaturation.textContent = `${Math.round((c.saturation ?? DEFAULT_UI.saturation) * 100)}%`;
+      refs.rngSaturation.value = String(eff.saturation);
+      refs.valSaturation.textContent = `${Math.round(eff.saturation * 100)}%`;
+    }
+
+    if (refs.presetPills) {
+      const activePreset = detectActivePreset(c);
+      for (const btn of refs.presetPills.querySelectorAll('.pill-btn')) {
+        btn.classList.toggle('active', btn.dataset.preset === activePreset);
+      }
+    }
+    if (refs.smartEyeBtn && refs.smartEyeText) {
+      const smartOn = c.smartReadability !== false;
+      const boosted = Boolean(smartOn && eff.smartApplied);
+      refs.smartEyeBtn.classList.toggle('on', smartOn && !boosted);
+      refs.smartEyeBtn.classList.toggle('boosted', boosted);
+      refs.smartEyeBtn.setAttribute('aria-pressed', String(smartOn));
+      if (!smartOn) {
+        refs.smartEyeText.textContent = '智能护眼';
+        refs.smartEyeBtn.title = '开启后自动识别花/高反差壁纸并柔和文字区；手动拖动滑块即接管';
+      } else if (boosted) {
+        const pct = Math.round((eff.busyScore || 0) * 100);
+        const notes = [];
+        if (eff.deltaVeil > 0) notes.push(`柔光 +${Math.round(eff.deltaVeil * 100)}%`);
+        if (eff.deltaBgBlur > 0) notes.push(`柔焦 +${eff.deltaBgBlur}px`);
+        if (eff.deltaSat < 0) notes.push(`饱和 ${Math.round(eff.deltaSat * 100)}%`);
+        refs.smartEyeText.textContent = '智能 · 已柔和';
+        refs.smartEyeBtn.title = `检测到画面较复杂（复杂度 ${pct}%），已自动补偿（${notes.join(' / ') || '正文柔光底板'}）；手动拖动滑块即可接管`;
+      } else if (eff.busyScore !== null) {
+        refs.smartEyeText.textContent = '智能 · 清爽';
+        refs.smartEyeBtn.title = `当前壁纸画面清爽（复杂度 ${Math.round(eff.busyScore * 100)}%），保持原画通透；切到花壁纸时会自动柔和文字区`;
+      } else {
+        refs.smartEyeText.textContent = '智能护眼';
+        refs.smartEyeBtn.title = '已开启智能护眼：切到细节复杂或高反差壁纸时会自动柔和文字区';
+      }
     }
 
     if (refs.themePills) {
@@ -3163,11 +3689,41 @@
     }
   }
 
+  function isRecordedSceneOutput(item) {
+    return Boolean(item && item.source === 'custom' && item.workshopId);
+  }
+
+  function dedupScenePairs(list) {
+    const ids = new Set(list.map((w) => w.id));
+    return list.filter((w) => !(w.kind === 'scene' && w.recordedId && ids.has(w.recordedId)));
+  }
+
+  function getLinkedWallpaperIds(item) {
+    if (!item || !item.id) return [];
+    const ids = new Set([item.id]);
+    if (item.kind === 'scene' && item.recordedId) {
+      ids.add(item.recordedId);
+    }
+    const allKnown = [...state.wallpapers, ...state.hiddenWallpapers];
+    for (const w of allKnown) {
+      if (w.kind === 'scene' && w.recordedId === item.id) {
+        ids.add(w.id);
+      }
+      if (isRecordedSceneOutput(item) && w.kind === 'scene' && w.workshopId && w.workshopId === item.workshopId) {
+        ids.add(w.id);
+      }
+      if (item.kind === 'scene' && item.workshopId && isRecordedSceneOutput(w) && w.workshopId === item.workshopId) {
+        ids.add(w.id);
+      }
+    }
+    return [...ids];
+  }
+
   function renderScopeBar() {
     if (!refs.scopeMetaText) return;
     const info = state.scanInfo;
     const scope = state.config.workshopScope || 'current-account';
-    const hiddenByUser = state.hiddenWallpapers.filter(allowedByContentFilter).length;
+    const hiddenByUser = dedupScenePairs(state.hiddenWallpapers.filter(allowedByContentFilter)).length;
 
     if (refs.hiddenTabBtn) {
       refs.hiddenTabBtn.textContent = hiddenByUser > 0 ? `已隐藏 ${hiddenByUser}` : '已隐藏';
@@ -3255,6 +3811,23 @@
     if (!refs.metaLine) return;
     if (state.saveError) {
       refs.metaLine.textContent = '设置尚未保存，请检查壁纸服务后重试。';
+    } else if (state.libraryLoaded) {
+      const rawList = state.wallpapers.filter(allowedByContentFilter);
+      const allCount = dedupScenePairs(rawList).length;
+      const recordedIdsCoveredByScene = new Set(
+        rawList.filter((w) => w.kind === 'scene' && w.recordedId).map((w) => w.recordedId)
+      );
+      const videoCount = rawList.filter(
+        (w) => !isRecordedSceneOutput(w) && (w.kind === 'video' || w.kind === 'web' || w.kind === 'timevar')
+      ).length;
+      const sceneCount = rawList.filter(
+        (w) => w.kind === 'scene' || (isRecordedSceneOutput(w) && !recordedIdsCoveredByScene.has(w.id))
+      ).length;
+      const parts = [];
+      if (allCount > 0) parts.push(`全部 ${allCount}`);
+      if (videoCount > 0) parts.push(`视频 ${videoCount}`);
+      if (sceneCount > 0) parts.push(`场景 ${sceneCount}`);
+      refs.metaLine.textContent = parts.join(' · ');
     } else {
       const total = state.counts.total || 0;
       const scene = state.counts.scene || 0;
@@ -3351,19 +3924,30 @@
 
   function renderGrid() {
     if (!refs.bodyArea || state.activeTab === 'splash' || state.activeTab === 'usage') return;
+    const isAllTab = state.activeTab === 'all';
     const isSceneTab = state.activeTab === 'scene';
     const isHiddenTab = state.activeTab === 'hidden';
-    const eligibleItems = (isHiddenTab ? state.hiddenWallpapers : state.wallpapers).filter(allowedByContentFilter);
-    let items = eligibleItems;
-    if (state.activeTab === 'all') {
-      items = items.filter((w) => w.kind !== 'scene');
-    } else if (state.activeTab === 'video') {
-      items = items.filter((w) => w.source === 'workshop' && (w.kind === 'video' || w.kind === 'web'));
-    } else if (isSceneTab) {
-      items = items.filter((w) => w.kind === 'scene');
-    } else if (state.activeTab === 'custom') {
-      items = items.filter((w) => w.source === 'custom');
+    const rawList = (isHiddenTab ? state.hiddenWallpapers : state.wallpapers).filter(allowedByContentFilter);
+    const sceneByRecordedId = new Map();
+    const recordedIdsCoveredByScene = new Set();
+    for (const w of rawList) {
+      if (w.kind === 'scene' && w.recordedId) {
+        sceneByRecordedId.set(w.recordedId, w);
+        recordedIdsCoveredByScene.add(w.recordedId);
+      }
     }
+
+    let items;
+    if (isAllTab || isHiddenTab) {
+      items = dedupScenePairs(rawList);
+    } else if (state.activeTab === 'video') {
+      items = rawList.filter((w) => !isRecordedSceneOutput(w) && (w.kind === 'video' || w.kind === 'web' || w.kind === 'timevar'));
+    } else if (isSceneTab) {
+      items = rawList.filter((w) => w.kind === 'scene' || (isRecordedSceneOutput(w) && !recordedIdsCoveredByScene.has(w.id)));
+    } else {
+      items = dedupScenePairs(rawList);
+    }
+    const tabTotalCount = items.length;
     if (state.search) {
       items = items.filter((w) => w.title.toLowerCase().includes(state.search));
     }
@@ -3371,33 +3955,37 @@
     const frag = document.createDocumentFragment();
 
     // Hidden tab header: per-item restore guidance + optional restore-all button
-    if (isHiddenTab && eligibleItems.length > 0) {
+    if (isHiddenTab && tabTotalCount > 0) {
       const hBar = document.createElement('div');
       hBar.className = 'scene-guide hidden-bar';
       hBar.innerHTML = `
-        <span>共 ${eligibleItems.length} 项已隐藏 · 点击任意卡片即可单独恢复</span>
+        <span>共 ${tabTotalCount} 项已隐藏 · 点击任意卡片即可单独恢复</span>
         <button class="icon-btn" id="restoreAllHiddenBtn" type="button">全部恢复</button>
       `;
       frag.appendChild(hBar);
       hBar.querySelector('#restoreAllHiddenBtn').addEventListener('click', async () => {
-        const visible = new Set(eligibleItems.map(w => w.id));
-        await savePatch({ hiddenIds: (state.config.hiddenIds || []).filter(id => !visible.has(id)) }, true);
+        const visible = new Set();
+        for (const w of rawList) {
+          for (const lid of getLinkedWallpaperIds(w)) visible.add(lid);
+        }
+        await savePatch({ hiddenIds: (state.config.hiddenIds || []).filter((id) => !visible.has(id)) }, true);
         await loadWallpapers(false);
       });
     }
 
-    // Scene tab header: either guide text or inline record action bar
-    if (isSceneTab) {
+    // Inline scene record prompt (shown in both "all" and "scene" when user clicks a scene needing recording/re-recording)
+    if (isAllTab || isSceneTab) {
       const pendingItem = state.pendingSceneId
-        ? eligibleItems.find((w) => w.id === state.pendingSceneId)
+        ? rawList.find((w) => w.id === state.pendingSceneId && w.kind === 'scene')
         : null;
 
       if (pendingItem && !state.sceneStatus.active) {
         const actionBox = document.createElement('div');
         actionBox.className = 'scene-action';
         const hasTv = Boolean(pendingItem.hasTimeSlots);
+        const isRerecord = Boolean(pendingItem.recordedId);
         actionBox.innerHTML = `
-          <div class="scene-action-title">场景：${escapeHtml(pendingItem.title)}</div>
+          <div class="scene-action-title">${isRerecord ? '重新录制场景' : '该场景壁纸需转换录制后使用'}：${escapeHtml(pendingItem.title)}</div>
           <div class="sub-note">
             ${hasTv
               ? '无需提前开 Steam，若含原版时段视频将约 3 秒纯后台无损直出；否则将自动拉起 WE 并短暂弹出独立预览窗分时段录屏（不改桌面壁纸，录完自动关窗，期间请勿遮挡预览窗）。'
@@ -3447,7 +4035,7 @@
           state.pendingSceneId = '';
           renderGrid();
         });
-      } else {
+      } else if (isSceneTab) {
         const guide = document.createElement('div');
         guide.className = 'scene-guide';
         guide.textContent = `共 ${items.length} 个场景壁纸 · 支持自动拉起 WE 一键转无缝循环 MP4（绝不改桌面壁纸，录完自动关窗）；标有「已入库」的可直接点击使用。`;
@@ -3459,7 +4047,7 @@
     grid.className = 'grid';
 
     // Always provide a quick vanilla card at the start of "all" when not searching
-    if (state.activeTab === 'all' && !state.search) {
+    if (isAllTab && !state.search) {
       const vanilla = document.createElement('button');
       vanilla.type = 'button';
       vanilla.className = `card vanilla${!state.config.selectedId ? ' active' : ''}`;
@@ -3473,16 +4061,25 @@
 
     for (const item of items) {
       const isScene = item.kind === 'scene';
+      const isRecScene = isRecordedSceneOutput(item);
+      const sceneSource = isScene ? item : (sceneByRecordedId.get(item.id) || null);
       const applyId = isScene ? (item.recordedId || '') : item.id;
       const isActive = Boolean(!isHiddenTab && applyId && state.config.selectedId === applyId);
-      const isPending = Boolean(!isHiddenTab && isScene && state.pendingSceneId === item.id);
-      const hasRerecord = Boolean(!isHiddenTab && isScene && item.recordedId);
+      const isPending = Boolean(
+        !isHiddenTab &&
+        state.pendingSceneId &&
+        (item.id === state.pendingSceneId || (sceneSource && sceneSource.id === state.pendingSceneId))
+      );
+      const hasRerecord = Boolean(!isHiddenTab && sceneSource && (isScene ? item.recordedId : true));
+      const needsRecordHint = !isHiddenTab && isScene && !item.recordedId;
 
       const card = document.createElement('div');
       card.className = `card${isHiddenTab ? ' hidden-card' : ''}${isActive ? ' active' : ''}${isPending ? ' pending-rec' : ''}${hasRerecord ? ' has-rerecord' : ''}`;
       card.dataset.id = item.id;
       if (applyId) card.dataset.applyId = applyId;
-      card.title = isHiddenTab ? `点击单独恢复：${item.title}` : item.title;
+      card.title = isHiddenTab
+        ? `点击单独恢复：${item.title}`
+        : (needsRecordHint ? `${item.title}（场景壁纸 · 点击录制后可用）` : item.title);
 
       if (item.hasThumb && item.thumbUrl) {
         const img = document.createElement('img');
@@ -3514,23 +4111,28 @@
         badge.className = `card-badge${item.recordedId ? ' recorded' : (item.hasTimeSlots ? ' timevar' : '')}`;
         badge.textContent = item.recordedId
           ? '已入库'
-          : (item.hasTimeSlots ? `${item.timeSlotCount}时段` : '录制');
+          : (item.hasTimeSlots ? `${item.timeSlotCount}时段 · 需录制` : '需录制');
         card.appendChild(badge);
+      } else if (isRecScene) {
+        const badge = document.createElement('div');
+        badge.className = 'card-badge recorded';
+        badge.textContent = '已入库';
+        card.appendChild(badge);
+      }
 
-        if (item.recordedId) {
-          const reBtn = document.createElement('button');
-          reBtn.className = 'card-rerecord';
-          reBtn.type = 'button';
-          reBtn.textContent = '重录';
-          reBtn.title = '重新录制该场景壁纸';
-          reBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            state.pendingSceneId = item.id;
-            renderGrid();
-            if (refs.bodyArea) refs.bodyArea.scrollTop = 0;
-          });
-          card.appendChild(reBtn);
-        }
+      if (hasRerecord && sceneSource) {
+        const reBtn = document.createElement('button');
+        reBtn.className = 'card-rerecord';
+        reBtn.type = 'button';
+        reBtn.textContent = '重录';
+        reBtn.title = '重新录制该场景壁纸';
+        reBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.pendingSceneId = sceneSource.id;
+          renderGrid();
+          if (refs.bodyArea) refs.bodyArea.scrollTop = 0;
+        });
+        card.appendChild(reBtn);
       }
 
       if (!isHiddenTab) {
@@ -3542,10 +4144,14 @@
         hideBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
           const prevHidden = Array.isArray(state.config.hiddenIds) ? state.config.hiddenIds : [];
-          const nextHidden = prevHidden.includes(item.id) ? prevHidden : [...prevHidden, item.id];
+          const linked = getLinkedWallpaperIds(item);
+          const nextHidden = [...new Set([...prevHidden, ...linked])];
           const patch = { hiddenIds: nextHidden };
-          if (state.config.selectedId === item.id) {
+          if (state.config.selectedId && linked.includes(state.config.selectedId)) {
             patch.selectedId = '';
+          }
+          if (state.pendingSceneId && linked.includes(state.pendingSceneId)) {
+            state.pendingSceneId = '';
           }
           await savePatch(patch, true);
           await loadWallpapers(false);
@@ -3566,7 +4172,8 @@
       select.addEventListener('click', async () => {
         if (isHiddenTab) {
           const prevHidden = Array.isArray(state.config.hiddenIds) ? state.config.hiddenIds : [];
-          const nextHidden = prevHidden.filter((id) => id !== item.id);
+          const linked = new Set(getLinkedWallpaperIds(item));
+          const nextHidden = prevHidden.filter((id) => !linked.has(id));
           await savePatch({ hiddenIds: nextHidden }, true);
           await loadWallpapers(false);
           return;
@@ -3612,12 +4219,9 @@
         });
       } else if (isHiddenTab) {
         empty.textContent = '当前没有可显示的已隐藏壁纸。';
-      } else if (state.activeTab === 'all' || state.activeTab === 'custom') {
+      } else if (isAllTab) {
         empty.textContent = '将视频、GIF 或图片放入自定义目录，然后点击「刷新」。';
         action('添加第一张壁纸', () => refs.openCustomBtn.click());
-        if (state.activeTab === 'all' && state.counts.scene > 0) {
-          action('浏览可转换的场景', () => refs.tabs.querySelector('[data-tab="scene"]').click());
-        }
       } else if (state.config.workshopScope === 'current-account' && state.scanInfo?.filteredOtherAccounts > 0) {
         empty.textContent = '当前 Steam 账号暂无匹配壁纸，可切换到「本机已安装」。';
       } else {
